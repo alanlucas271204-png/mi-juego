@@ -499,11 +499,17 @@ func _build_indicators() -> void:
 
 	_name_label = Label3D.new()
 	_name_label.text = player_name
-	_name_label.font_size = 48
-	_name_label.pixel_size = 0.008
+	_name_label.font = load("res://assets/fonts/ChakraPetch-SemiBold.ttf")
+	_name_label.font_size = 64
+	# Tamaño fijo en pantalla: se lee igual aunque el jugador este lejos.
+	_name_label.fixed_size = true
+	_name_label.pixel_size = 0.00028
+	_name_label.no_depth_test = true
+	_name_label.render_priority = 2
+	_name_label.outline_render_priority = 1
 	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_name_label.modulate = Color.WHITE
-	_name_label.outline_size = 14
+	_name_label.outline_size = 18
 	_name_label.position = Vector3(0.0, 2.65, 0.0)
 	_name_label.visible = false
 	add_child(_name_label)

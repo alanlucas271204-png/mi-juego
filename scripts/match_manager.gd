@@ -226,6 +226,7 @@ func _ready() -> void:
 	hud.next_half_requested.connect(_start_second_half)
 	hud.next_cup_round_requested.connect(_on_next_cup_round)
 	hud.substitution_requested.connect(_on_substitution_requested)
+	hud.camera_requested.connect(func(): cam.mode = ((cam.mode + 1) % 3) as BroadcastCamera.Mode)
 
 	if GameData.game_mode == "pk":
 		_start_pk_shootout()

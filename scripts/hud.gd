@@ -8,9 +8,11 @@ signal main_menu_requested
 signal next_half_requested
 signal next_cup_round_requested
 signal substitution_requested(starter_slot: int, bench_idx: int)
+signal camera_requested
 
 const UI := preload("res://scripts/ui/fifa_ui.gd")
 const Hub := preload("res://scripts/ui/prematch_hub.gd")
+const MatchMenu := preload("res://scripts/ui/match_menu.gd")
 const HUD_BG := Color(0.03, 0.05, 0.12, 0.86)
 
 var _score_label: Label
@@ -32,18 +34,7 @@ var _p2_stamina_bar: ProgressBar
 var _p2_power_bar: ProgressBar
 var _banner_panel: PanelContainer
 var _banner_label: Label
-var _overlay_panel: PanelContainer
-var _overlay_title: Label
-var _overlay_score: Label
-var _stats_box: VBoxContainer
-var _overlay_dim: ColorRect
-var _btn_primary: Button
-var _btn_rematch: Button
-var _btn_menu: Button
-var _sub_box: HBoxContainer
-var _sub_out_opt: OptionButton
-var _sub_in_opt: OptionButton
-var _btn_sub: Button
+var _menu: MatchMenu
 var _radar: RadarWidget
 var _log_panel: PanelContainer
 var _log_label: Label
@@ -174,109 +165,36 @@ func show_banner(text: String, duration: float = 2.0) -> void:
 	_banner_panel.offset_bottom = _banner_y + 66.0
 
 func show_pause_menu(show_panel: bool) -> void:
-	if _overlay_panel == null:
+	if _menu == null:
 		return
-	_overlay_panel.visible = show_panel
-	_overlay_dim.visible = show_panel
-	if show_panel:
-		_overlay_title.text = "PAUSA"
-		_build_stats()
-		_btn_primary.text = "REANUDAR PARTIDO"
-		_btn_primary.visible = true
-		_btn_rematch.visible = true
-		_refresh_sub_controls(true)
-		_btn_primary.grab_focus.call_deferred()
+	if not show_panel:
+		_menu.visible = false
+		return
+	_menu.players = _players_ref
+	_menu.open("PAUSA", "REANUDAR\nPARTIDO", "pause")
 
 func show_half_or_full_time(is_fulltime: bool) -> void:
-	if _overlay_panel == null:
+	if _menu == null:
 		return
-	_overlay_panel.visible = true
-	_overlay_dim.visible = true
-	var can_advance_cup := false
-	if is_fulltime and GameData.cup_active:
-		var won := MatchState.home_score > MatchState.away_score
-		if won and GameData.cup_round < 2:
-			_overlay_title.text = "%s: ¡GANASTE!" % GameData.get_cup_round_name()
-			can_advance_cup = true
-		elif won:
-			_overlay_title.text = "¡CAMPEÓN!"
-		else:
-			_overlay_title.text = "ELIMINADO (%s)" % GameData.get_cup_round_name()
-	elif is_fulltime:
-		_overlay_title.text = "FINAL DEL PARTIDO"
-	elif MatchState.current_half == 2:
-		_overlay_title.text = "FIN DE LOS 90 — PRÓRROGA"
-	elif MatchState.current_half == 3:
-		_overlay_title.text = "DESCANSO DE LA PRÓRROGA"
-	else:
-		_overlay_title.text = "MEDIO TIEMPO"
-	_build_stats()
-	if can_advance_cup:
-		_btn_primary.text = "SIGUIENTE RONDA"
-		_btn_primary.visible = true
-	else:
-		_btn_primary.text = "JUGAR PRÓRROGA" if (not is_fulltime and MatchState.current_half >= 2) else "SEGUNDO TIEMPO"
-		_btn_primary.visible = not is_fulltime
-	_btn_rematch.visible = true
-	_refresh_sub_controls(not is_fulltime)
-	(_btn_primary if _btn_primary.visible else _btn_rematch).grab_focus.call_deferred()
-
-func _refresh_sub_controls(allow: bool) -> void:
-	if _sub_box == null:
-		return
-	var side := 1 if (GameData.human_side == 1 and not GameData.is_two_player) else 0
-	var can_sub: bool = allow and not GameData.is_ai_vs_ai and MatchState.subs_used[side] < 5 and not _players_ref.is_empty()
-	_sub_box.visible = can_sub
-	if not can_sub:
-		return
-	_sub_out_opt.clear()
-	var on_pitch: Array = []
-	for p in _players_ref:
-		if p.team_side != side:
-			continue
-		on_pitch.append(p.roster_slot)
-		if not p.is_sent_off:
-			_sub_out_opt.add_item("Sale: %d %s (%d%%)" % [p.shirt_number, p.player_name, int(p.stamina)], p.slot_index)
-	_sub_in_opt.clear()
-	var tid := GameData.home_team_id if side == 0 else GameData.away_team_id
-	var roster: Array = GameData.get_team(tid).get("players", [])
-	for idx in range(roster.size()):
-		if idx in on_pitch or idx in MatchState.subbed_out[side]:
-			continue
-		var rec: Dictionary = roster[idx]
-		_sub_in_opt.add_item("Entra: %d %s (%s)" % [int(rec.get("shirt_number", idx + 1)), str(rec.get("name", "")), str(rec.get("pos_group", ""))], idx)
-	_btn_sub.text = "CAMBIAR (%d/5)" % MatchState.subs_used[side]
-
-## Comparacion de estadisticas con barras, como en FIFA.
-func _build_stats() -> void:
-	_overlay_score.text = "%s   %d - %d   %s" % [GameData.get_team_abbr(GameData.home_team_id), MatchState.home_score, MatchState.away_score, GameData.get_team_abbr(GameData.away_team_id)]
-	for c in _stats_box.get_children():
-		_stats_box.remove_child(c)
-		c.queue_free()
-	var rows := [
-		["Posesión %", MatchState.get_possession_percent(0), MatchState.get_possession_percent(1)],
-		["Tiros", MatchState.shots[0], MatchState.shots[1]],
-		["Tiros al arco", MatchState.shots_on_target[0], MatchState.shots_on_target[1]],
-		["Pases completados", MatchState.passes_completed[0], MatchState.passes_completed[1]],
-		["Atajadas", MatchState.gk_saves[0], MatchState.gk_saves[1]],
-	]
-	for r in rows:
-		var bar := StatBar.new()
-		bar.title = r[0]
-		bar.home = r[1]
-		bar.away = r[2]
-		bar.home_color = _team_color(0)
-		bar.away_color = _team_color(1)
-		_stats_box.add_child(bar)
-
-## Color de equipo legible sobre fondo oscuro; si ambos se parecen, la visita va en celeste.
-func _team_color(side: int) -> Color:
-	var home := GameData.get_team_primary_color(GameData.home_team_id)
-	if side == 0:
-		return home
-	var away := GameData.get_team_primary_color(GameData.away_team_id)
-	var diff := absf(home.r - away.r) + absf(home.g - away.g) + absf(home.b - away.b)
-	return away if diff > 0.45 else (UI.CYAN if diff < 0.45 and home.b < 0.8 else Color.WHITE)
+	var title := "MEDIO TIEMPO"
+	var primary := "SEGUNDO\nTIEMPO"
+	if is_fulltime:
+		title = "FINAL DEL PARTIDO"
+		primary = ""
+		if GameData.cup_active:
+			var won := MatchState.home_score > MatchState.away_score
+			if won and GameData.cup_round < 2:
+				title = "%s: ¡GANASTE!" % GameData.get_cup_round_name()
+				primary = "SIGUIENTE\nRONDA"
+			elif won:
+				title = "¡CAMPEÓN!"
+			else:
+				title = "ELIMINADO (%s)" % GameData.get_cup_round_name()
+	elif MatchState.current_half >= 2:
+		title = "FIN DE LOS 90 — PRÓRROGA" if MatchState.current_half == 2 else "DESCANSO DE LA PRÓRROGA"
+		primary = "JUGAR\nPRÓRROGA"
+	_menu.players = _players_ref
+	_menu.open(title, primary, "end" if is_fulltime else "break")
 
 func _process(delta: float) -> void:
 	_home_abbr_lbl.text = GameData.get_team_abbr(GameData.home_team_id)
@@ -589,56 +507,9 @@ func _build_ui() -> void:
 
 ## Pantalla de pausa, medio tiempo y final.
 func _build_overlay() -> void:
-	_overlay_dim = ColorRect.new()
-	_overlay_dim.color = Color(0.01, 0.02, 0.06, 0.62)
-	_overlay_dim.visible = false
-	_pin(_overlay_dim, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
-	_overlay_panel = PanelContainer.new()
-	_overlay_panel.visible = false
-	_overlay_panel.add_theme_stylebox_override("panel", _flat(Color(0.04, 0.06, 0.14, 0.97), 10, 18, UI.ACCENT, 2))
-	_overlay_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
-	_pin(_overlay_panel, Control.PRESET_CENTER, -320, -300, 320, 300)
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 9)
-	box.alignment = BoxContainer.ALIGNMENT_CENTER
-	_overlay_panel.add_child(box)
-
-	_overlay_title = UI.label("", 22, UI.ACCENT, 1.2, 0.2)
-	_overlay_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(_overlay_title)
-	var head := HBoxContainer.new()
-	head.alignment = BoxContainer.ALIGNMENT_CENTER
-	head.add_theme_constant_override("separation", 22)
-	box.add_child(head)
-	_flag(head, GameData.home_team_id, Vector2(64, 42))
-	_overlay_score = UI.label("", 36, UI.TEXT, 1.3, 0.15)
-	head.add_child(_overlay_score)
-	_flag(head, GameData.away_team_id, Vector2(64, 42))
-	_stats_box = VBoxContainer.new()
-	_stats_box.add_theme_constant_override("separation", 4)
-	box.add_child(_stats_box)
-
-	_sub_box = HBoxContainer.new()
-	_sub_box.add_theme_constant_override("separation", 6)
-	_sub_box.visible = false
-	box.add_child(_sub_box)
-	_sub_out_opt = OptionButton.new()
-	_sub_in_opt = OptionButton.new()
-	for opt: OptionButton in [_sub_out_opt, _sub_in_opt]:
-		UI.style_button(opt, 14)
-		opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		opt.clip_text = true
-		_sub_box.add_child(opt)
-	_btn_sub = UI.button("CAMBIAR (0/5)", 14)
-	_btn_sub.pressed.connect(func():
-		if _sub_out_opt.item_count > 0 and _sub_in_opt.item_count > 0:
-			substitution_requested.emit(_sub_out_opt.get_selected_id(), _sub_in_opt.get_selected_id())
-			_refresh_sub_controls(true)
-	)
-	_sub_box.add_child(_btn_sub)
-
-	_btn_primary = UI.button("REANUDAR PARTIDO", 19, true)
-	_btn_primary.pressed.connect(func():
+	_menu = MatchMenu.new()
+	add_child(_menu)
+	_menu.primary_pressed.connect(func():
 		if MatchState.phase == MatchState.Phase.HALFTIME:
 			next_half_requested.emit()
 		elif MatchState.phase == MatchState.Phase.FULLTIME and GameData.cup_active:
@@ -646,42 +517,10 @@ func _build_overlay() -> void:
 		else:
 			resume_requested.emit()
 	)
-	box.add_child(_btn_primary)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	box.add_child(row)
-	_btn_rematch = UI.button("REINICIAR PARTIDO", 16)
-	_btn_rematch.pressed.connect(func(): rematch_requested.emit())
-	_btn_menu = UI.button("MENÚ PRINCIPAL", 16)
-	_btn_menu.pressed.connect(func(): main_menu_requested.emit())
-	for b: Button in [_btn_rematch, _btn_menu]:
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(b)
-
-
-## Fila de estadistica: valor local, nombre, valor visita y barra repartida.
-class StatBar extends Control:
-	var title := ""
-	var home := 0
-	var away := 0
-	var home_color := Color.WHITE
-	var away_color := Color.CYAN
-
-	func _init() -> void:
-		custom_minimum_size = Vector2(0, 34)
-
-	func _draw() -> void:
-		var f := UI.font(0.9)
-		var w := size.x
-		draw_string(f, Vector2(0, 16), str(home), HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
-		draw_string(f, Vector2(0, 16), str(away), HORIZONTAL_ALIGNMENT_RIGHT, w, 17, Color.WHITE)
-		draw_string(f, Vector2(0, 15), title.to_upper(), HORIZONTAL_ALIGNMENT_CENTER, w, 13, Color("93a0c4"))
-		var total := home + away
-		var share := 0.5 if total == 0 else float(home) / total
-		draw_rect(Rect2(0, 23, w, 6), Color(1, 1, 1, 0.14))
-		if total > 0:
-			draw_rect(Rect2(0, 23, maxf(0.0, w * share - 2.0), 6), home_color)
-			draw_rect(Rect2(w * share + 2.0, 23, maxf(0.0, w * (1.0 - share) - 2.0), 6), away_color)
+	_menu.camera_requested.connect(func(): camera_requested.emit())
+	_menu.rematch_requested.connect(func(): rematch_requested.emit())
+	_menu.main_menu_requested.connect(func(): main_menu_requested.emit())
+	_menu.substitution_requested.connect(func(a, b): substitution_requested.emit(a, b))
 
 
 class RadarWidget extends Control:

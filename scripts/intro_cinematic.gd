@@ -23,6 +23,29 @@ var _t := 0.0
 var _ui: Control
 var _fade: ColorRect
 var _done := false
+var _bug: Control      # marcador de TV arriba
+var _wipe: Wipe        # cortinilla entre tomas
+var _confetti: Node3D
+var _clock := 0.0
+
+## Cortinilla diagonal de transmision: entra por la izquierda y sale por la derecha.
+class Wipe extends Control:
+	var cover := 0.0
+	var leaving := false
+
+	func _draw() -> void:
+		if cover <= 0.0:
+			return
+		var w := size.x
+		var h := size.y
+		var skew := h * 0.35
+		var full := w + skew + 40.0
+		var x0 := full * (1.0 - cover) if leaving else 0.0
+		var x1 := full if leaving else full * cover
+		for band in [[GREEN, 40.0], [UI.DARK, 0.0]]:
+			var a: float = x0 - band[1]
+			var b: float = x1 + band[1]
+			draw_colored_polygon(PackedVector2Array([Vector2(a, 0), Vector2(b, 0), Vector2(b - skew, h), Vector2(a - skew, h)]), band[0])
 
 func _init(manager: MatchManager) -> void:
 	mm = manager
@@ -38,21 +61,19 @@ func _ready() -> void:
 	_refs.append_array(mm._linesmen)
 	mm.ball.visible = false
 	mm.hud.visible = false
-	for y in [0.0, 1.0]:  # barras de cine
-		var bar := ColorRect.new()
-		bar.color = Color.BLACK
-		bar.set_anchors_preset(Control.PRESET_TOP_WIDE if y == 0.0 else Control.PRESET_BOTTOM_WIDE)
-		bar.offset_top = 0.0 if y == 0.0 else -54.0
-		bar.offset_bottom = 54.0 if y == 0.0 else 0.0
-		add_child(bar)
 	_ui = Control.new()
 	add_child(UI.full_rect(_ui))
+	_bug = _build_scorebug()
+	add_child(_bug)
+	_wipe = Wipe.new()
+	_wipe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(UI.full_rect(_wipe))
 	_fade = ColorRect.new()
 	_fade.color = Color.BLACK
 	add_child(UI.full_rect(_fade))
 	var skip := UI.label("ENTER / ESPACIO: saltar", 15, UI.MUTED)
-	skip.position = Vector2(24, 16)
 	add_child(skip)
+	skip.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
 	_build_shots()
 	_next()
 
@@ -163,6 +184,7 @@ func _positions_setup(star: Player) -> void:
 		p._anim_player.speed_scale = 0.95
 	for r in _refs:
 		r.visible = false
+	_name_card(star)
 	_follow(star)
 
 func _positions_walk(delta: float, star: Player) -> void:
@@ -191,6 +213,7 @@ func _pname(p: Player) -> String:
 	return str(rec.get("name", "Jugador %d" % p.shirt_number))
 
 func _panel(pos: Vector2, min_size: Vector2, color: Color) -> VBoxContainer:
+	_bug.visible = false
 	var pc := PanelContainer.new()
 	pc.position = pos
 	pc.custom_minimum_size = min_size
@@ -302,6 +325,118 @@ func _card_squad(tid: int, side: int) -> void:
 			var r: Dictionary = roster[i]
 			c.add_child(UI.label("%2d   %s" % [int(r.get("shirt_number", 0)), str(r.get("name", "?"))], 19, UI.DARK, 0.6))
 
+# ---------- transmision ----------
+## Cuadro inferior con el jugador que sale en pantalla y su equipo.
+func _name_card(p: Player) -> void:
+	var accent := GameData.get_team_primary_color(p.team_id)
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", UI.box(Color(UI.DARK, 0.9), accent, 0, 4, 12))
+	(pc.get_theme_stylebox("panel") as StyleBoxFlat).border_width_bottom = 6
+	_ui.add_child(pc)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 18)
+	pc.add_child(row)
+	row.add_child(UI.picture(GameData.get_team_flag_texture(p.team_id), Vector2(84, 56)))
+	row.add_child(UI.label(str(p.shirt_number), 42, UI.TEXT, 1.4, 0.2))
+	var v := VBoxContainer.new()
+	v.custom_minimum_size = Vector2(280, 0)
+	v.add_theme_constant_override("separation", 0)
+	row.add_child(v)
+	v.add_child(UI.label(_pname(p).to_upper(), 28, UI.TEXT, 1.2))
+	v.add_child(UI.label(_team(p.team_id), 17, UI.MUTED, 0.8))
+	pc.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 22)
+	pc.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	pc.modulate.a = 0.0
+	var tw := pc.create_tween()
+	tw.tween_interval(0.5)
+	tw.tween_property(pc, "modulate:a", 1.0, 0.35)
+
+## Presentacion del estadio en la primera toma.
+func _lower_third() -> void:
+	var stadium := str(MatchHUD.Hub.STADIUM_LABELS.get(GameData.selected_stadium, GameData.selected_stadium))
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", UI.box(Color(UI.DARK, 0.9), GREEN, 0, 4, 14))
+	(pc.get_theme_stylebox("panel") as StyleBoxFlat).border_width_left = 8
+	_ui.add_child(pc)
+	var v := VBoxContainer.new()
+	pc.add_child(v)
+	v.add_child(UI.label(stadium.to_upper(), 28, UI.TEXT, 1.2))
+	v.add_child(UI.label("%s  vs  %s" % [_team(GameData.home_team_id), _team(GameData.away_team_id)], 18, UI.MUTED, 0.8))
+	pc.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 48)
+
+## Marcador 0-0 y aviso EN VIVO, como en la tele.
+func _build_scorebug() -> Control:
+	var root := Control.new()
+	UI.full_rect(root)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var score := PanelContainer.new()
+	score.position = Vector2(28, 24)
+	score.add_theme_stylebox_override("panel", UI.box(Color(UI.DARK, 0.88), GREEN, 0, 4, 8))
+	root.add_child(score)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	score.add_child(row)
+	var ids := [GameData.home_team_id, GameData.away_team_id]
+	for i in 2:
+		if i == 1:
+			row.add_child(UI.label("0 - 0", 22, GREEN, 1.2))
+		var strip := ColorRect.new()
+		strip.color = GameData.get_team_primary_color(ids[i])
+		strip.custom_minimum_size = Vector2(6, 26)
+		row.add_child(strip)
+		row.add_child(UI.label(_team(ids[i]).substr(0, 3), 22, UI.TEXT, 1.2))
+	row.add_child(UI.label("00:00", 20, UI.MUTED, 0.8))
+	var live := PanelContainer.new()
+	live.add_theme_stylebox_override("panel", UI.box(Color("d5162c"), Color.TRANSPARENT, 0, 4, 7))
+	live.add_child(UI.label("● EN VIVO", 17, UI.TEXT, 1.0))
+	root.add_child(live)
+	live.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 24)
+	return root
+
+## Papelitos con los colores de los dos equipos mientras salen a la cancha.
+func _start_confetti() -> void:
+	_confetti = Node3D.new()
+	mm.add_child(_confetti)
+	var colors := [GameData.get_team_primary_color(GameData.home_team_id), GameData.get_team_primary_color(GameData.away_team_id), Color.WHITE]
+	for c in colors:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.albedo_color = c
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.07, 0.11)
+		quad.material = mat
+		var part := CPUParticles3D.new()
+		part.mesh = quad
+		part.amount = 220
+		part.lifetime = 9.0
+		part.preprocess = 5.0
+		part.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		part.emission_box_extents = Vector3(18, 0.5, 18)
+		part.position = Vector3(0, 7, -4)
+		part.direction = Vector3.DOWN
+		part.spread = 35.0
+		part.gravity = Vector3(0.15, -0.35, 0)
+		part.initial_velocity_min = 0.3
+		part.initial_velocity_max = 0.9
+		part.angle_min = -180.0
+		part.angle_max = 180.0
+		part.particle_flag_rotate_y = true
+		_confetti.add_child(part)
+
+## Pulso suave de camarografo y cortinilla entre tomas.
+func _broadcast_fx(delta: float, dur: float) -> void:
+	_clock += delta
+	cam.h_offset = sin(_clock * 1.7) * 0.012 + sin(_clock * 4.3) * 0.004
+	cam.v_offset = sin(_clock * 2.3) * 0.009
+	var first := _i == 0 and _t < 0.6
+	var last := _i == _shots.size() - 1 and dur - _t < 0.6
+	_fade.color.a = clampf(1.0 - minf(_t, dur - _t) / 0.6, 0.0, 1.0) if first or last else 0.0
+	_wipe.leaving = _t < dur * 0.5
+	var edge := _t if _wipe.leaving else dur - _t
+	_wipe.cover = 0.0 if first or last else clampf(1.0 - edge / 0.3, 0.0, 1.0)
+	_wipe.queue_redraw()
+
 # ---------- control ----------
 func _next() -> void:
 	_i += 1
@@ -313,9 +448,18 @@ func _next() -> void:
 		c.queue_free()
 	for n in _everyone():
 		n.visible = true
+	_bug.visible = true
 	var setup: Callable = _shots[_i]["setup"]
 	if setup.is_valid():
 		setup.call()
+	if _i == 0:
+		_lower_third()
+	elif _i == 2:
+		_start_confetti()
+		SoundFX.play_sfx("cheer")
+	elif _i == 6 and _confetti != null:
+		_confetti.queue_free()
+		_confetti = null
 
 func _process(delta: float) -> void:
 	if _done:
@@ -326,10 +470,10 @@ func _process(delta: float) -> void:
 	cam.global_position = (s["p0"] as Vector3).lerp(s["p1"], k)
 	cam.look_at((s["l0"] as Vector3).lerp(s["l1"], k), Vector3.UP)
 	cam.fov = s["fov"]
-	_fade.color.a = clampf(1.0 - minf(_t, float(s["d"]) - _t) / 0.25, 0.0, 1.0)
 	var move: Callable = s["move"]
 	if move.is_valid():
 		move.call(delta)
+	_broadcast_fx(delta, float(s["d"]))
 	if _t >= float(s["d"]):
 		_next()
 
@@ -349,5 +493,9 @@ func _finish() -> void:
 		n.visible = true
 	mm.ball.visible = true
 	mm.hud.visible = true
+	cam.h_offset = 0.0
+	cam.v_offset = 0.0
+	if _confetti != null:
+		_confetti.queue_free()
 	finished.emit()
 	queue_free()

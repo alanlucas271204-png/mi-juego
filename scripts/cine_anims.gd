@@ -107,6 +107,10 @@ static func _ry(a: float) -> Basis:
 static func _rz(a: float) -> Basis:
 	return Basis(Vector3.BACK, deg_to_rad(a))
 
+## Union del brazo con el torso: medio ancho y altura del hombro.
+const SHOULDER_X := 0.222
+const SHOULDER_Y := 0.232
+
 ## Cinematica directa: de angulos a posicion y rotacion de cada pieza (+Z adelante, derecha = -X).
 static func _solve(d: Dictionary) -> Array:
 	var out: Array = []
@@ -125,7 +129,7 @@ static func _solve(d: Dictionary) -> Array:
 		var i := 2 if right else 4
 		var bu: Basis = bt * _rx(-a[0]) * _rz(side * a[1]) * _ry(a[2])
 		var bf: Basis = bu * _rx(-a[3])
-		var sh: Vector3 = torso + bt * Vector3(side * 0.245, 0.17, 0)
+		var sh: Vector3 = torso + bt * Vector3(side * SHOULDER_X, SHOULDER_Y, 0)
 		var fix := flip if right else Basis.IDENTITY
 		out[i] = [sh + bu * Vector3(side * 0.038, -0.14, 0), bu * fix]
 		out[i + 1] = [sh + bu * Vector3(0, -0.30, 0) + bf * Vector3(0, -0.205, 0), bf * fix]
