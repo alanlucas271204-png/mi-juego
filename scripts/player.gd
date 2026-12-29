@@ -196,13 +196,10 @@ func _apply_skin(root: Node3D) -> void:
 	for part in parts_root.get_children():
 		if part is MeshInstance3D:
 			(part as MeshInstance3D).mesh = null
-	var model := (load("res://assets/3d/players/messi/messi.glb") as PackedScene).instantiate()
-	parts_root.add_child(model)
+	var model := (load("res://assets/3d/players/messi_moderno/messi_moderno.glb") as PackedScene).instantiate()
+	root.add_child(model)
 	_dress(model)
-	var follower := preload("res://scripts/player_skin.gd").new()
-	follower.parts_root = parts_root
-	follower.skeleton = model.find_children("*", "Skeleton3D", true, false)[0]
-	model.add_child(follower)
+	model.add_child(preload("res://scripts/messi_moderno.gd").new())
 
 ## Cambia la ropa (color del equipo y dorsal) y los brazos (sin tatuaje, manga larga si toca).
 func _dress(model: Node) -> void:
@@ -263,6 +260,8 @@ static func _kit_material(base: BaseMaterial3D, shirt: Color, shorts: Color, num
 	return _mat_cache[key]
 
 static func _arm_material(base: BaseMaterial3D, shirt: Color, long_sleeves: bool) -> Material:
+	if not ResourceLoader.exists("res://assets/3d/players/messi/arm_limpio.png"):
+		return base
 	var key := "arm " + (shirt.to_html() if long_sleeves else "corta")
 	if _mat_cache.has(key):
 		return _mat_cache[key]
