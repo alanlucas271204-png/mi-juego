@@ -226,7 +226,7 @@ func _ready() -> void:
 	hud.next_half_requested.connect(_start_second_half)
 	hud.next_cup_round_requested.connect(_on_next_cup_round)
 	hud.substitution_requested.connect(_on_substitution_requested)
-	hud.camera_requested.connect(func(): cam.mode = ((cam.mode + 1) % 3) as BroadcastCamera.Mode)
+	hud.camera_requested.connect(func(mode: int): cam.mode = mode as BroadcastCamera.Mode)
 
 	if GameData.game_mode == "pk":
 		_start_pk_shootout()
@@ -368,7 +368,7 @@ func _process(delta: float) -> void:
 	if MatchState.phase == MatchState.Phase.INTRO:
 		return
 
-	if Input.is_action_just_pressed("pause"):
+	if Input.is_action_just_pressed("pause") and not hud.is_menu_window_open():
 		if MatchState.phase == MatchState.Phase.OPEN_PLAY or MatchState.phase == MatchState.Phase.KICKOFF or MatchState.phase == MatchState.Phase.PAUSED:
 			_toggle_pause()
 			return
@@ -885,6 +885,7 @@ func _on_substitution_requested(starter_slot: int, bench_idx: int) -> void:
 	var rec: Dictionary = roster[bench_idx]
 	target_p.player_name = str(rec.get("name", "Sub"))
 	target_p.apply_profile(rec, bench_idx)
+	target_p.refresh_look()
 	target_p.stamina = 100.0
 	target_p.yellow_cards = 0
 	MatchState.subs_used[side] += 1

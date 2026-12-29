@@ -687,7 +687,7 @@ const OVR_WEIGHTS := {
 }
 
 ## Media (40-99) de un jugador a partir de sus estadisticas.
-func _player_ovr(p: Dictionary) -> int:
+static func _player_ovr(p: Dictionary) -> int:
 	var weights: Dictionary = OVR_WEIGHTS.get(str(p.get("pos_group", "")), OVR_WEIGHTS["MF"])
 	var stats: Dictionary = p.get("stats", {})
 	var total := 0.0

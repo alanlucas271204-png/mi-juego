@@ -8,7 +8,7 @@ signal main_menu_requested
 signal next_half_requested
 signal next_cup_round_requested
 signal substitution_requested(starter_slot: int, bench_idx: int)
-signal camera_requested
+signal camera_requested(mode: int)
 
 const UI := preload("res://scripts/ui/fifa_ui.gd")
 const Hub := preload("res://scripts/ui/prematch_hub.gd")
@@ -163,6 +163,9 @@ func show_banner(text: String, duration: float = 2.0) -> void:
 	_banner_y = -70.0
 	_banner_panel.offset_top = _banner_y
 	_banner_panel.offset_bottom = _banner_y + 66.0
+
+func is_menu_window_open() -> bool:
+	return _menu != null and _menu.is_window_open()
 
 func show_pause_menu(show_panel: bool) -> void:
 	if _menu == null:
@@ -517,7 +520,7 @@ func _build_overlay() -> void:
 		else:
 			resume_requested.emit()
 	)
-	_menu.camera_requested.connect(func(): camera_requested.emit())
+	_menu.camera_requested.connect(func(mode: int): camera_requested.emit(mode))
 	_menu.rematch_requested.connect(func(): rematch_requested.emit())
 	_menu.main_menu_requested.connect(func(): main_menu_requested.emit())
 	_menu.substitution_requested.connect(func(a, b): substitution_requested.emit(a, b))

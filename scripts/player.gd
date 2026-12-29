@@ -143,8 +143,36 @@ func _ready() -> void:
 	_build_model()
 	_build_indicators()
 
+## El aspecto depende del jugador del plantel, no del puesto que ocupa.
+func _look_index() -> int:
+	return roster_slot if roster_slot >= 0 else slot_index
+
+## Rehace el modelo tras un cambio: entra la cara y el dorsal del suplente.
+func refresh_look() -> void:
+	if _model_root != null:
+		remove_child(_model_root)
+		_model_root.queue_free()
+		_model_root = null
+	_current_anim = ""
+	_build_model()
+
+## Copia suelta del modelo de un jugador, para los retratos del menu.
+static func portrait_model(side: int, tid: int, roster_idx: int, p_role: Role, number: int) -> Node3D:
+	var p := Player.new()
+	p.team_side = side
+	p.team_id = tid
+	p.roster_slot = roster_idx
+	p.role = p_role
+	p.shirt_number = number
+	p._build_model()
+	var model := p._model_root
+	if model != null:
+		p.remove_child(model)
+	p.free()
+	return model
+
 func _build_model() -> void:
-	var rec_idx := (team_side * 11 + slot_index) % 22
+	var rec_idx := (team_side * 11 + _look_index()) % 22
 	var rec_path := "res://assets/3d/players/record_%02d.gltf" % rec_idx
 	if not ResourceLoader.exists(rec_path):
 		rec_path = "res://assets/3d/players/record_00.gltf"
@@ -236,7 +264,7 @@ func _apply_kit_material(root: Node) -> void:
 		"res://assets/textures/players/skin_brown_hair.png",
 		"res://assets/textures/players/skin_blonde_hair.png",
 	]
-	var skin_path: String = skin_variants[(team_id * 7 + slot_index) % 3]
+	var skin_path: String = skin_variants[(team_id * 7 + _look_index()) % 3]
 	var skin_tex: Texture2D = load(skin_path) as Texture2D if ResourceLoader.exists(skin_path) else null
 
 	# Authentic WE3 256x256 unified atlas:
