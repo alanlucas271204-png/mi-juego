@@ -157,7 +157,7 @@ func _apply_rec(n: Node, mat_shirt: Material, mat_shorts: Material, mat_socks: M
 		_apply_rec(c, mat_shirt, mat_shorts, mat_socks, mat_skin, mat_boots)
 
 func _physics_process(delta: float) -> void:
-	if _ball == null or MatchState.phase in [MatchState.Phase.PAUSED, MatchState.Phase.HALFTIME, MatchState.Phase.FULLTIME]:
+	if _ball == null or MatchState.phase in [MatchState.Phase.INTRO, MatchState.Phase.PAUSED, MatchState.Phase.HALFTIME, MatchState.Phase.FULLTIME]:
 		return
 	if _card_timer > 0.0:
 		_card_timer -= delta

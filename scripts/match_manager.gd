@@ -229,11 +229,26 @@ func _ready() -> void:
 
 	if GameData.game_mode == "pk":
 		_start_pk_shootout()
+	elif GameData.game_mode != "training" and DisplayServer.get_name() != "headless":
+		_play_intro()
 	else:
 		_setup_kickoff(0)
 	# Authentic WE3: no BGM during live match (crowd ambience, SFX, and commentary only)
 	SoundFX.stop_music()
 	SoundFX.start_crowd_ambience()
+
+func _play_intro() -> void:
+	MatchState.set_phase(MatchState.Phase.INTRO)
+	var c1 := controlled_player
+	var c2 := controlled_player_p2
+	var intro := IntroCinematic.new(self)
+	intro.finished.connect(func():
+		_select_controlled_player(c1)
+		_select_controlled_player_p2(c2)
+		cam._snap_to_target()
+		_setup_kickoff(0)
+	)
+	add_child(intro)
 
 func _spawn_teams() -> void:
 	if GameData.is_ai_vs_ai:
@@ -348,6 +363,9 @@ func _setup_kickoff(kicking_team: int) -> void:
 func _process(delta: float) -> void:
 	if Input.is_action_just_pressed("ui_focus_next"):
 		Engine.time_scale = 2.0 if Engine.time_scale < 1.5 else 1.0
+
+	if MatchState.phase == MatchState.Phase.INTRO:
+		return
 
 	if Input.is_action_just_pressed("pause"):
 		if MatchState.phase == MatchState.Phase.OPEN_PLAY or MatchState.phase == MatchState.Phase.KICKOFF or MatchState.phase == MatchState.Phase.PAUSED:

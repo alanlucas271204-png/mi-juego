@@ -17,7 +17,8 @@ enum Phase {
 	OUT_FREE_KICK,
 	HALFTIME,
 	FULLTIME,
-	PAUSED
+	PAUSED,
+	INTRO
 }
 
 var home_score: int = 0

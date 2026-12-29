@@ -506,7 +506,7 @@ func trigger_wall_jump() -> void:
 	_play_anim("celebrate_jump", 0.05)
 
 func _physics_process(delta: float) -> void:
-	if is_sent_off:
+	if is_sent_off or MatchState.phase == MatchState.Phase.INTRO:
 		return
 	if MatchState.phase == MatchState.Phase.FULLTIME:
 		vel = Vector3.ZERO

@@ -15,6 +15,9 @@ func _ready() -> void:
 	_snap_to_target()
 
 func _process(delta: float) -> void:
+	if MatchState.phase == MatchState.Phase.INTRO:
+		return
+
 	if Input.is_action_just_pressed("camera_toggle"):
 		mode = ((mode + 1) % 3) as Mode
 
