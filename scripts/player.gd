@@ -244,6 +244,9 @@ func _apply_kit_material(root: Node) -> void:
 	#   Top-Right (128, 0) = tpage 576 (tex_XX_blk01_128x128.png: real back numbers 3..22 + GK kit)
 	#   Bot-Left  (0, 128) = tpage 384 (skin_*.png: face, hair, neck, arms, knees)
 	var atlas_tex := _build_player_atlas_texture(kit_tex, extra_tex, skin_tex, jersey_col, skin_col)
+	var atlas_img := atlas_tex.get_image()
+	_stamp_back_number(atlas_img, root, shirt_number)
+	atlas_tex.update(atlas_img)
 	var mat_atlas := StandardMaterial3D.new()
 	mat_atlas.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_atlas.albedo_texture = atlas_tex
@@ -269,11 +272,13 @@ func _build_player_atlas_texture(kit_tex: Texture2D, extra_tex: Texture2D, skin_
 	atlas.fill_rect(Rect2i(0, 0, 256, 128), fallback_kit)
 	atlas.fill_rect(Rect2i(0, 128, 256, 128), fallback_skin)
 	# For GK (rec 0), top-left uses extra_tex (GK green/alt kit); for outfielders, top-left = kit_tex, top-right = extra_tex (real back numbers 3..22!)
-	var tl_tex := extra_tex if (role == Role.GK and extra_tex != null) else kit_tex
+	var tl_tex := kit_tex
 	if tl_tex != null:
 		var ki := tl_tex.get_image()
 		if ki != null:
 			ki.convert(Image.FORMAT_RGBA8)
+			if role == Role.GK:
+				_tint_keeper_kit(ki)
 			atlas.blit_rect(ki, Rect2i(0, 0, mini(128, ki.get_width()), mini(128, ki.get_height())), Vector2i(0, 0))
 	if extra_tex != null:
 		var ei := extra_tex.get_image()
@@ -288,49 +293,84 @@ func _build_player_atlas_texture(kit_tex: Texture2D, extra_tex: Texture2D, skin_
 			atlas.blit_rect(si, Rect2i(0, 0, mini(128, si.get_width()), mini(128, si.get_height())), Vector2i(128, 128))
 	return ImageTexture.create_from_image(atlas)
 
-func _stamp_back_number(atlas: Image, num: int) -> void:
-	# Sample original digit color from the template '2' (x=62..72, y=40..55) vs clean jersey edge (x=60, y=44)
-	var ref_bg := atlas.get_pixel(60, 44)
-	var num_col := Color(0.05, 0.35, 0.12)
-	var best_diff := 0.0
-	for y in range(40, 55):
-		for x in range(62, 73):
-			var c := atlas.get_pixel(x, y)
-			var d := absf(c.r - ref_bg.r) + absf(c.g - ref_bg.g) + absf(c.b - ref_bg.b)
-			if d > best_diff:
-				best_diff = d
-				num_col = c
-	# Erase template '2' row-by-row using each row's own left/right jersey color so shading gradient is preserved!
-	for y in range(39, 57):
-		var c_left := atlas.get_pixel(59, y)
-		var c_right := atlas.get_pixel(74, y)
-		for x in range(61, 74):
-			var t := float(x - 61) / 12.0
-			atlas.set_pixel(x, y, c_left.lerp(c_right, t))
-	const DIGITS := {
-		"0": ["111", "101", "101", "101", "111"],
-		"1": ["010", "110", "010", "010", "111"],
-		"2": ["111", "001", "111", "100", "111"],
-		"3": ["111", "001", "111", "001", "111"],
-		"4": ["101", "101", "111", "001", "001"],
-		"5": ["111", "100", "111", "001", "111"],
-		"6": ["111", "100", "111", "101", "111"],
-		"7": ["111", "001", "001", "010", "010"],
-		"8": ["111", "101", "111", "101", "111"],
-		"9": ["111", "101", "111", "001", "111"],
-	}
-	var s := str(clampi(num, 1, 99))
-	var scale_px := 2
-	var total_w := s.length() * (3 * scale_px) + (s.length() - 1) * 1
-	var start_x := 67 - total_w / 2
-	var start_y := 42
-	for ci in range(s.length()):
-		var glyph: Array = DIGITS.get(s[ci], DIGITS["1"])
-		var ox := start_x + ci * (3 * scale_px + 1)
-		for row in range(5):
-			for col in range(3):
-				if glyph[row][col] == "1":
-					atlas.fill_rect(Rect2i(ox + col * scale_px, start_y + row * scale_px, scale_px, scale_px), num_col)
+## El arquero usa la misma plantilla del equipo, tenida de un solo color para distinguirlo.
+func _tint_keeper_kit(img: Image) -> void:
+	var base := Color(0.55, 0.58, 0.62) if team_side == 0 else Color(0.16, 0.62, 0.36)
+	for y in img.get_height():
+		for x in img.get_width():
+			var c := img.get_pixel(x, y)
+			var k := 0.35 + c.get_luminance() * 0.75
+			img.set_pixel(x, y, Color(base.r * k, base.g * k, base.b * k, c.a))
+
+## Pinta el dorsal real donde el modelo mapea la espalda (cada record usa su propia zona del atlas).
+func _stamp_back_number(atlas: Image, root: Node, num: int) -> void:
+	var torso := root.find_child("01_Torso", true, false)
+	if torso == null or num <= 0:
+		return
+	var mi: MeshInstance3D = torso if torso is MeshInstance3D else torso.find_children("*", "MeshInstance3D", true, false)[0]
+	var tris: Array = []
+	var box := Rect2()
+	for surf in mi.mesh.get_surface_count():
+		var arr := mi.mesh.surface_get_arrays(surf)
+		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var uv: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
+		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array(range(v.size()))
+		for t in range(0, idx.size(), 3):
+			var a := idx[t]
+			var b := idx[t + 1]
+			var c := idx[t + 2]
+			if (v[a].z + v[b].z + v[c].z) / 3.0 > -0.09 or uv[a].y > 0.5:
+				continue
+			var pos := [Vector2(v[a].x, v[a].y), Vector2(v[b].x, v[b].y), Vector2(v[c].x, v[c].y)]
+			if box.size == Vector2.ZERO:
+				box = Rect2(pos[0], Vector2(0.0001, 0.0001))
+			for p in pos:
+				box = box.expand(p)
+			tris.append({"p": pos, "uv": [uv[a] * 256.0, uv[b] * 256.0, uv[c] * 256.0]})
+	if tris.is_empty():
+		return
+	# Cada mitad de la espalda tiene su celda: se guarda su borde superior (fondo limpio)
+	var top := {}
+	for tr in tris:
+		var side: bool = tr.p[0].x + tr.p[1].x + tr.p[2].x > 0.0
+		for q in tr.uv:
+			top[side] = minf(top.get(side, 255.0), q.y)
+	const DIGITS := ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",
+		"111100111001111", "111100111101111", "111001001010010", "111101111101111", "111101111001111"]
+	var text := str(clampi(num, 1, 99))
+	var cols := text.length() * 4 - 1
+	var src := atlas.duplicate() as Image
+	var first_side: bool = tris[0].p[0].x + tris[0].p[1].x + tris[0].p[2].x > 0.0
+	var sample := src.get_pixel(clampi(int(tris[0].uv[0].x), 1, 254), int(top[first_side]) + 1)
+	var ink := Color(0.04, 0.05, 0.12) if sample.get_luminance() > 0.45 else Color.WHITE
+	for tr in tris:
+		var side: bool = tr.p[0].x + tr.p[1].x + tr.p[2].x > 0.0
+		var u0: Vector2 = tr.uv[0]
+		var e1: Vector2 = tr.uv[1] - u0
+		var e2: Vector2 = tr.uv[2] - u0
+		var det := e1.cross(e2)
+		if absf(det) < 0.01:
+			continue
+		var lo: Vector2 = u0.min(tr.uv[1]).min(tr.uv[2])
+		var hi: Vector2 = u0.max(tr.uv[1]).max(tr.uv[2])
+		for y in range(int(lo.y), mini(256, int(ceil(hi.y)))):
+			for x in range(int(lo.x), mini(256, int(ceil(hi.x)))):
+				var d := Vector2(x + 0.5, y + 0.5) - u0
+				var s1 := d.cross(e2) / det
+				var s2 := e1.cross(d) / det
+				if s1 < -0.08 or s2 < -0.08 or s1 + s2 > 1.08:
+					continue
+				var p: Vector2 = tr.p[0] + (tr.p[1] - tr.p[0]) * s1 + (tr.p[2] - tr.p[0]) * s2
+				# Vista desde atras: la derecha de la imagen es -X
+				var nx := (box.end.x - p.x) / box.size.x
+				var ny := (box.end.y - p.y) / box.size.y
+				var gx := int(floor((nx - 0.5) / (0.8 / 7.0) + cols * 0.5))
+				var gy := int(floor((ny - 0.2) / 0.12))
+				var col := src.get_pixel(x, int(top[side]) + 1)
+				if gx >= 0 and gx < cols and gy >= 0 and gy < 5 and gx % 4 != 3:
+					if DIGITS[int(text[gx / 4])][gy * 3 + gx % 4] == "1":
+						col = ink
+				atlas.set_pixel(x, y, col)
 
 func _pick_hair_color(tid: int, slot: int) -> Color:
 	const HAIR_PALETTE := [
