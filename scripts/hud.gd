@@ -9,17 +9,19 @@ signal next_half_requested
 signal next_cup_round_requested
 signal substitution_requested(starter_slot: int, bench_idx: int)
 
+const UI := preload("res://scripts/ui/fifa_ui.gd")
+const Hub := preload("res://scripts/ui/prematch_hub.gd")
+const HUD_BG := Color(0.03, 0.05, 0.12, 0.86)
+
 var _score_label: Label
 var _home_abbr_lbl: Label
 var _away_abbr_lbl: Label
-var _home_digit_rect: TextureRect
-var _away_digit_rect: TextureRect
-var _digits_tex: Texture2D = null
 var _clock_label: Label
+var _half_label: Label
+var _added_badge: PanelContainer
 var _pos_badge: Label
 var _player_label: Label
 var _card_badge: ColorRect
-var _stats_label: Label
 var _stamina_bar: ProgressBar
 var _power_bar: ProgressBar
 var _p2_panel: PanelContainer
@@ -32,7 +34,9 @@ var _banner_panel: PanelContainer
 var _banner_label: Label
 var _overlay_panel: PanelContainer
 var _overlay_title: Label
-var _overlay_stats: Label
+var _overlay_score: Label
+var _stats_box: VBoxContainer
+var _overlay_dim: ColorRect
 var _btn_primary: Button
 var _btn_rematch: Button
 var _btn_menu: Button
@@ -45,7 +49,6 @@ var _log_panel: PanelContainer
 var _log_label: Label
 var _replay_badge: Label
 var _tactic_badge: Label
-var _loss_time_rect: TextureRect
 var _pk_panel: PanelContainer
 var _pk_home_lbl: Label
 var _pk_away_lbl: Label
@@ -75,14 +78,18 @@ func _on_event_logged(entry: String) -> void:
 		return
 	if "RED CARD!" in entry:
 		_card_toast_rect.color = Color(0.95, 0.16, 0.16)
-		_card_toast_label.text = entry.substr(entry.find("]") + 2) if "]" in entry else entry
+		_card_toast_label.text = _card_text(entry)
 		_card_toast.visible = true
 		_card_toast_timer = 2.6
 	elif "YELLOW CARD:" in entry:
 		_card_toast_rect.color = Color(0.98, 0.84, 0.12)
-		_card_toast_label.text = entry.substr(entry.find("]") + 2) if "]" in entry else entry
+		_card_toast_label.text = _card_text(entry)
 		_card_toast.visible = true
 		_card_toast_timer = 2.2
+
+func _card_text(entry: String) -> String:
+	var text := entry.substr(entry.find("]") + 2) if "]" in entry else entry
+	return text.replace("SECOND YELLOW CARD", "DOBLE AMARILLA").replace("YELLOW CARD", "TARJETA AMARILLA").replace("RED CARD", "TARJETA ROJA")
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -112,7 +119,7 @@ func show_prematch_card(home_name: String, away_name: String, home_form: String,
 	var arrows: Array[String] = ["↓", "↘", "→", "↗", "↑"]
 	var hc: String = arrows[clampi(GameData.team_condition[0], 0, 4)]
 	var ac: String = arrows[clampi(GameData.team_condition[1], 0, 4)]
-	_prematch_label.text = "%s [%s %s]  VS  %s [%s %s]\nSTADIUM: %s" % [home_name, home_form, hc, away_name, away_form, ac, stadium_name]
+	_prematch_label.text = "%s  %s %s    VS    %s %s  %s\n%s" % [home_name.to_upper(), home_form, hc, ac, away_form, away_name.to_upper(), Hub.STADIUM_LABELS.get(stadium_name, stadium_name)]
 	_prematch_panel.visible = true
 
 func hide_prematch_card() -> void:
@@ -170,102 +177,121 @@ func show_pause_menu(show_panel: bool) -> void:
 	if _overlay_panel == null:
 		return
 	_overlay_panel.visible = show_panel
+	_overlay_dim.visible = show_panel
 	if show_panel:
-		_overlay_title.text = "PAUSED"
-		_overlay_stats.text = _build_stats_text()
-		_btn_primary.text = "Resume Match"
+		_overlay_title.text = "PAUSA"
+		_build_stats()
+		_btn_primary.text = "REANUDAR PARTIDO"
 		_btn_primary.visible = true
 		_btn_rematch.visible = true
 		_refresh_sub_controls(true)
+		_btn_primary.grab_focus.call_deferred()
 
 func show_half_or_full_time(is_fulltime: bool) -> void:
 	if _overlay_panel == null:
 		return
 	_overlay_panel.visible = true
+	_overlay_dim.visible = true
 	var can_advance_cup := false
 	if is_fulltime and GameData.cup_active:
 		var won := MatchState.home_score > MatchState.away_score
 		if won and GameData.cup_round < 2:
-			_overlay_title.text = "%s WIN!" % GameData.get_cup_round_name()
+			_overlay_title.text = "%s: ¡GANASTE!" % GameData.get_cup_round_name()
 			can_advance_cup = true
 		elif won:
-			_overlay_title.text = "CUP CHAMPION!!"
+			_overlay_title.text = "¡CAMPEÓN!"
 		else:
-			_overlay_title.text = "ELIMINATED (%s)" % GameData.get_cup_round_name()
+			_overlay_title.text = "ELIMINADO (%s)" % GameData.get_cup_round_name()
 	elif is_fulltime:
-		_overlay_title.text = "FULL TIME"
+		_overlay_title.text = "FINAL DEL PARTIDO"
 	elif MatchState.current_half == 2:
-		_overlay_title.text = "END OF 90 MIN — EXTRA TIME"
+		_overlay_title.text = "FIN DE LOS 90 — PRÓRROGA"
 	elif MatchState.current_half == 3:
-		_overlay_title.text = "EXTRA TIME HALF"
+		_overlay_title.text = "DESCANSO DE LA PRÓRROGA"
 	else:
-		_overlay_title.text = "HALF TIME"
-	_overlay_stats.text = _build_stats_text()
+		_overlay_title.text = "MEDIO TIEMPO"
+	_build_stats()
 	if can_advance_cup:
-		_btn_primary.text = "Next Round"
+		_btn_primary.text = "SIGUIENTE RONDA"
 		_btn_primary.visible = true
 	else:
-		_btn_primary.text = "Start Extra Time" if (not is_fulltime and MatchState.current_half >= 2) else "Start 2nd Half"
+		_btn_primary.text = "JUGAR PRÓRROGA" if (not is_fulltime and MatchState.current_half >= 2) else "SEGUNDO TIEMPO"
 		_btn_primary.visible = not is_fulltime
 	_btn_rematch.visible = true
 	_refresh_sub_controls(not is_fulltime)
+	(_btn_primary if _btn_primary.visible else _btn_rematch).grab_focus.call_deferred()
 
 func _refresh_sub_controls(allow: bool) -> void:
 	if _sub_box == null:
 		return
-	var can_sub := allow and not GameData.is_ai_vs_ai and MatchState.subs_used[0] < 3 and not _players_ref.is_empty()
+	var side := 1 if (GameData.human_side == 1 and not GameData.is_two_player) else 0
+	var can_sub: bool = allow and not GameData.is_ai_vs_ai and MatchState.subs_used[side] < 3 and not _players_ref.is_empty()
 	_sub_box.visible = can_sub
 	if not can_sub:
 		return
 	_sub_out_opt.clear()
+	var on_pitch: Array = []
 	for p in _players_ref:
-		if p.team_side == 0 and not p.is_sent_off:
-			_sub_out_opt.add_item("%d. %s (%d%%)" % [p.shirt_number, p.player_name, int(p.stamina)], p.slot_index)
+		if p.team_side != side:
+			continue
+		on_pitch.append(p.roster_slot)
+		if not p.is_sent_off:
+			_sub_out_opt.add_item("Sale: %d %s (%d%%)" % [p.shirt_number, p.player_name, int(p.stamina)], p.slot_index)
 	_sub_in_opt.clear()
-	var roster: Array = GameData.get_team(GameData.home_team_id).get("players", [])
-	for idx in range(11, roster.size()):
+	var tid := GameData.home_team_id if side == 0 else GameData.away_team_id
+	var roster: Array = GameData.get_team(tid).get("players", [])
+	for idx in range(roster.size()):
+		if idx in on_pitch or idx in MatchState.subbed_out[side]:
+			continue
 		var rec: Dictionary = roster[idx]
-		_sub_in_opt.add_item("%d. %s (%s)" % [int(rec.get("shirt_number", idx + 1)), str(rec.get("name", "")), str(rec.get("pos_group", ""))], idx)
-	_btn_sub.text = "Sub (%d/3)" % MatchState.subs_used[0]
+		_sub_in_opt.add_item("Entra: %d %s (%s)" % [int(rec.get("shirt_number", idx + 1)), str(rec.get("name", "")), str(rec.get("pos_group", ""))], idx)
+	_btn_sub.text = "CAMBIAR (%d/3)" % MatchState.subs_used[side]
 
-func _build_stats_text() -> String:
-	var h_abbr := GameData.get_team_abbr(GameData.home_team_id)
-	var a_abbr := GameData.get_team_abbr(GameData.away_team_id)
-	return "%s  %d  -  %d  %s\n\nShots: %d  |  %d\nPasses: %d  |  %d\nPossession: %d%%  |  %d%%" % [
-		h_abbr, MatchState.home_score, MatchState.away_score, a_abbr,
-		MatchState.shots[0], MatchState.shots[1],
-		MatchState.passes_completed[0], MatchState.passes_completed[1],
-		MatchState.get_possession_percent(0), MatchState.get_possession_percent(1)
+## Comparacion de estadisticas con barras, como en FIFA.
+func _build_stats() -> void:
+	_overlay_score.text = "%s   %d - %d   %s" % [GameData.get_team_abbr(GameData.home_team_id), MatchState.home_score, MatchState.away_score, GameData.get_team_abbr(GameData.away_team_id)]
+	for c in _stats_box.get_children():
+		_stats_box.remove_child(c)
+		c.queue_free()
+	var rows := [
+		["Posesión %", MatchState.get_possession_percent(0), MatchState.get_possession_percent(1)],
+		["Tiros", MatchState.shots[0], MatchState.shots[1]],
+		["Tiros al arco", MatchState.shots_on_target[0], MatchState.shots_on_target[1]],
+		["Pases completados", MatchState.passes_completed[0], MatchState.passes_completed[1]],
+		["Atajadas", MatchState.gk_saves[0], MatchState.gk_saves[1]],
 	]
+	for r in rows:
+		var bar := StatBar.new()
+		bar.title = r[0]
+		bar.home = r[1]
+		bar.away = r[2]
+		bar.home_color = _team_color(0)
+		bar.away_color = _team_color(1)
+		_stats_box.add_child(bar)
+
+## Color de equipo legible sobre fondo oscuro; si ambos se parecen, la visita va en celeste.
+func _team_color(side: int) -> Color:
+	var home := GameData.get_team_primary_color(GameData.home_team_id)
+	if side == 0:
+		return home
+	var away := GameData.get_team_primary_color(GameData.away_team_id)
+	var diff := absf(home.r - away.r) + absf(home.g - away.g) + absf(home.b - away.b)
+	return away if diff > 0.45 else (UI.CYAN if diff < 0.45 and home.b < 0.8 else Color.WHITE)
 
 func _process(delta: float) -> void:
-	var h_abbr := GameData.get_team_abbr(GameData.home_team_id)
-	var a_abbr := GameData.get_team_abbr(GameData.away_team_id)
-	if _digits_tex != null and MatchState.home_score <= 7 and MatchState.away_score <= 7:
-		_home_abbr_lbl.visible = true
-		_away_abbr_lbl.visible = true
-		_home_abbr_lbl.text = h_abbr
-		_away_abbr_lbl.text = a_abbr
-		_home_digit_rect.visible = true
-		_away_digit_rect.visible = true
-		(_home_digit_rect.texture as AtlasTexture).region = Rect2(MatchState.home_score * 16, 0, 16, 22)
-		(_away_digit_rect.texture as AtlasTexture).region = Rect2(MatchState.away_score * 16, 0, 16, 22)
-		_score_label.text = "-"
-	else:
-		_home_abbr_lbl.visible = false
-		_away_abbr_lbl.visible = false
-		_home_digit_rect.visible = false
-		_away_digit_rect.visible = false
-		_score_label.text = "%s  %d  -  %d  %s" % [h_abbr, MatchState.home_score, MatchState.away_score, a_abbr]
-	var half_names := {1: "1st", 2: "2nd", 3: "ET1", 4: "ET2"}
-	var half_str: String = half_names.get(MatchState.current_half, "2nd")
-	var spd_str := " [2X]" if Engine.time_scale > 1.5 else ""
-	var half_dur := GameData.half_duration_seconds * (0.3333 if MatchState.current_half >= 3 else 1.0)
-	var added_str := "+" if (MatchState.match_elapsed_real > half_dur and MatchState.phase == MatchState.Phase.OPEN_PLAY) else ""
-	var total_sec := int(MatchState.match_elapsed_real)
-	_clock_label.text = "%s %d:%02d%s%s" % [half_str, total_sec / 60, total_sec % 60, added_str, spd_str]
-	if _loss_time_rect != null:
-		_loss_time_rect.visible = added_str != ""
+	_home_abbr_lbl.text = GameData.get_team_abbr(GameData.home_team_id)
+	_away_abbr_lbl.text = GameData.get_team_abbr(GameData.away_team_id)
+	_score_label.text = "%d - %d" % [MatchState.home_score, MatchState.away_score]
+	# Reloj de partido (0-45, 45-90...) como en la television
+	var half := MatchState.current_half
+	var half_dur := maxf(GameData.half_duration_seconds * (0.3333 if half >= 3 else 1.0), 10.0)
+	var start_min: int = [0, 45, 90, 105][clampi(half - 1, 0, 3)]
+	var length_min := 45 if half <= 2 else 15
+	var secs := start_min * 60 + int(clampf(MatchState.match_elapsed_real / half_dur, 0.0, 1.0) * length_min * 60)
+	_clock_label.text = "%02d:%02d" % [secs / 60, secs % 60]
+	var half_names := {1: "1T", 2: "2T", 3: "P1", 4: "P2"}
+	_half_label.text = str(half_names.get(half, "2T")) + (" x2" if Engine.time_scale > 1.5 else "")
+	_added_badge.visible = MatchState.match_elapsed_real > half_dur and MatchState.phase == MatchState.Phase.OPEN_PLAY
 
 	var shown_player: Player = _controlled_ref
 	if (shown_player == null or not is_instance_valid(shown_player)) and _ball_ref != null:
@@ -275,15 +301,13 @@ func _process(delta: float) -> void:
 			shown_player = _ball_ref.last_touch_player as Player
 
 	if shown_player != null and is_instance_valid(shown_player):
-		_update_nameplate(shown_player, _pos_badge, _player_label, _card_badge, _stats_label, _stamina_bar, _power_bar)
+		_update_nameplate(shown_player, _pos_badge, _player_label, _card_badge, _stamina_bar, _power_bar)
 	elif GameData.is_ai_vs_ai:
 		if _pos_badge != null:
 			_pos_badge.visible = true
 			_pos_badge.text = "CPU"
 			_pos_badge.add_theme_color_override("font_color", Color(0.95, 0.82, 0.22))
 		_player_label.text = "AI vs AI"
-		if _stats_label != null:
-			_stats_label.visible = false
 		if _card_badge != null:
 			_card_badge.visible = false
 		_stamina_bar.visible = false
@@ -307,7 +331,7 @@ func _process(delta: float) -> void:
 							shown_right = p
 		_p2_panel.visible = shown_right != null
 		if _p2_panel.visible:
-			_update_nameplate(shown_right, _p2_pos_badge, _p2_player_label, _p2_card_badge, null, _p2_stamina_bar, _p2_power_bar)
+			_update_nameplate(shown_right, _p2_pos_badge, _p2_player_label, _p2_card_badge, _p2_stamina_bar, _p2_power_bar)
 
 	# func_8004F82C: 3-state vertical slide-in / hold / slide-out HUD banner
 	if _banner_panel != null and _banner_panel.visible:
@@ -336,463 +360,284 @@ func _process(delta: float) -> void:
 	if _radar != null:
 		_radar.queue_redraw()
 
-func _update_nameplate(p: Player, pos_lbl: Label, name_lbl: Label, card_rect: ColorRect, stats_lbl: Label, stam_bar: ProgressBar, pow_bar: ProgressBar) -> void:
-	var role_names: Array[String] = ["GK", "DF", "MF", "FW"]
-	var role_cols: Array[Color] = [Color(0.98, 0.82, 0.18), Color(0.28, 0.60, 0.98), Color(0.26, 0.88, 0.42), Color(0.96, 0.30, 0.24)]
-	var r_idx := clampi(p.role, 0, 3)
-	if pos_lbl != null:
-		pos_lbl.visible = true
-		pos_lbl.text = "%s %02d" % [role_names[r_idx], p.shirt_number if p.shirt_number > 0 else p.slot_index + 1]
-		pos_lbl.add_theme_color_override("font_color", role_cols[r_idx])
+func _update_nameplate(p: Player, pos_lbl: Label, name_lbl: Label, card_rect: ColorRect, stam_bar: ProgressBar, pow_bar: ProgressBar) -> void:
+	var role_names: Array[String] = ["POR", "DEF", "MED", "DEL"]
+	pos_lbl.visible = true
+	pos_lbl.text = "%d  %s" % [p.shirt_number if p.shirt_number > 0 else p.slot_index + 1, role_names[clampi(p.role, 0, 3)]]
 	name_lbl.text = p.player_name.to_upper()
-	if card_rect != null:
-		card_rect.visible = p.yellow_cards > 0
-	if stats_lbl != null:
-		stats_lbl.visible = true
-		stats_lbl.text = "SPD %d  ACC %d  KCK %d  TEC %d  STA %d" % [
-			p.stats["speed"], p.stats["acceleration"], p.stats["kick_power"],
-			p.stats["technique"], p.stats["stamina"]]
+	card_rect.visible = p.yellow_cards > 0
 	stam_bar.visible = true
 	stam_bar.value = p.stamina
-	stam_bar.modulate = Color(0.25, 0.90, 0.35) if p.stamina > 50.0 else (Color(0.98, 0.80, 0.15) if p.stamina > 22.0 else Color(0.95, 0.25, 0.20))
+	stam_bar.modulate = UI.ACCENT if p.stamina > 50.0 else (Color(0.98, 0.80, 0.15) if p.stamina > 22.0 else Color(0.95, 0.25, 0.20))
 	pow_bar.visible = p.is_charging_shot
 	pow_bar.value = p.shot_charge * 100.0
-	pow_bar.modulate = Color(0.28, 0.92, 0.38) if p.shot_charge < 0.45 else (Color(0.98, 0.82, 0.16) if p.shot_charge < 0.78 else Color(1.0, 0.26, 0.18))
+	pow_bar.modulate = UI.CYAN if p.shot_charge < 0.45 else (Color(0.98, 0.82, 0.16) if p.shot_charge < 0.78 else Color(1.0, 0.26, 0.18))
 
-func _style_ps1_bar(bar: ProgressBar) -> void:
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0.04, 0.07, 0.16, 0.95)
-	bg.border_color = Color(0.45, 0.55, 0.72, 0.85)
-	bg.set_border_width_all(1)
-	bg.set_corner_radius_all(0)
-	var fg := StyleBoxFlat.new()
-	fg.bg_color = Color(1.0, 1.0, 1.0, 0.95)
-	fg.set_corner_radius_all(0)
-	bar.add_theme_stylebox_override("background", bg)
-	bar.add_theme_stylebox_override("fill", fg)
+# ---------- Construccion (estilo FIFA) ----------
+
+func _flat(color: Color, radius: int = 4, margin: int = 0, border: Color = Color.TRANSPARENT, width: int = 0) -> StyleBoxFlat:
+	return UI.box(color, border, width, radius, margin)
+
+func _pin(c: Control, preset: Control.LayoutPreset, left: float, top: float, right: float, bottom: float) -> void:
+	c.set_anchors_preset(preset)
+	c.offset_left = left
+	c.offset_top = top
+	c.offset_right = right
+	c.offset_bottom = bottom
+	add_child(c)
+
+func _cell(parent: Control, text: String, size: int, bg: Color, fg: Color, width: float) -> Label:
+	var box := PanelContainer.new()
+	box.add_theme_stylebox_override("panel", _flat(bg, 0, 4))
+	box.custom_minimum_size = Vector2(width, 36)
+	parent.add_child(box)
+	var l := UI.label(text, size, fg, 1.1)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	box.add_child(l)
+	return l
+
+func _flag(parent: Control, tid: int, size: Vector2) -> void:
+	parent.add_child(UI.picture(GameData.get_team_flag_texture(tid), size))
+
+func _bar(height: float) -> ProgressBar:
+	var bar := ProgressBar.new()
+	bar.max_value = 100.0
+	bar.value = 100.0
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(200, height)
+	bar.add_theme_stylebox_override("background", _flat(Color(1, 1, 1, 0.16), 2))
+	bar.add_theme_stylebox_override("fill", _flat(Color.WHITE, 2))
+	return bar
+
+## Barra del jugador (abajo). El lado derecho va en espejo.
+func _nameplate(right: bool) -> Dictionary:
+	var panel := PanelContainer.new()
+	var style := _flat(HUD_BG, 6, 10, GameData.get_team_primary_color(GameData.away_team_id if right else GameData.home_team_id))
+	style.set_border_width_all(0)
+	if right:
+		style.border_width_right = 7
+	else:
+		style.border_width_left = 7
+	panel.add_theme_stylebox_override("panel", style)
+	_pin(panel, Control.PRESET_BOTTOM_RIGHT if right else Control.PRESET_BOTTOM_LEFT, -296 if right else 24, -88, -24 if right else 296, -20)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 5)
+	panel.add_child(box)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	row.alignment = BoxContainer.ALIGNMENT_END if right else BoxContainer.ALIGNMENT_BEGIN
+	box.add_child(row)
+	var pos := UI.label("", 14, UI.ACCENT, 1.0)
+	var player_name := UI.label("", 19, UI.TEXT, 1.1, 0.18)
+	var card := ColorRect.new()
+	card.color = Color(0.98, 0.84, 0.12)
+	card.custom_minimum_size = Vector2(10, 14)
+	card.visible = false
+	var order: Array = [card, player_name, pos] if right else [pos, player_name, card]
+	for c: Control in order:
+		row.add_child(c)
+	var stamina := _bar(7)
+	box.add_child(stamina)
+	var power := _bar(9)
+	power.value = 0.0
+	power.visible = false
+	box.add_child(power)
+	return {"panel": panel, "pos": pos, "name": player_name, "card": card, "stamina": stamina, "power": power}
 
 func _build_ui() -> void:
-	# WE3 classic bevelled dark-navy & gold broadcast style
-	var sb_style := StyleBoxFlat.new()
-	sb_style.bg_color = Color(0.04, 0.08, 0.20, 0.88)
-	sb_style.border_color = Color(0.88, 0.74, 0.22, 0.95)
-	sb_style.set_border_width_all(2)
-	sb_style.set_corner_radius_all(4)
-	sb_style.content_margin_left = 12
-	sb_style.content_margin_right = 12
-	sb_style.content_margin_top = 6
-	sb_style.content_margin_bottom = 6
+	# Marcador arriba a la izquierda: reloj | bandera LOC 0 - 0 VIS bandera
+	var top := VBoxContainer.new()
+	top.position = Vector2(24, 20)
+	top.add_theme_constant_override("separation", 3)
+	add_child(top)
+	var score := HBoxContainer.new()
+	score.add_theme_constant_override("separation", 0)
+	top.add_child(score)
+	_clock_label = _cell(score, "00:00", 19, UI.ACCENT, UI.DARK, 76)
+	for side in range(2):
+		var tid := GameData.home_team_id if side == 0 else GameData.away_team_id
+		if side == 1:
+			_score_label = _cell(score, "0 - 0", 21, Color("070b1c"), Color.WHITE, 72)
+		var team := PanelContainer.new()
+		team.add_theme_stylebox_override("panel", _flat(Color(0.96, 0.97, 1.0, 0.97), 0, 6))
+		score.add_child(team)
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 7)
+		team.add_child(line)
+		var stripe := ColorRect.new()
+		stripe.color = GameData.get_team_primary_color(tid)
+		stripe.custom_minimum_size = Vector2(5, 22)
+		var abbr := UI.label("", 19, UI.DARK, 1.1)
+		abbr.custom_minimum_size = Vector2(46, 0)
+		abbr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		if side == 0:
+			_flag(line, tid, Vector2(28, 20))
+			line.add_child(abbr)
+			line.add_child(stripe)
+			_home_abbr_lbl = abbr
+		else:
+			line.add_child(stripe)
+			line.add_child(abbr)
+			_flag(line, tid, Vector2(28, 20))
+			_away_abbr_lbl = abbr
 
-	# Top-left WE3 Scoreboard (minimalist Flag 0-0 Flag broadcast bar)
-	var score_style := StyleBoxFlat.new()
-	score_style.bg_color = Color(0.02, 0.04, 0.10, 0.42)
-	score_style.set_corner_radius_all(2)
-	score_style.content_margin_left = 8
-	score_style.content_margin_right = 8
-	score_style.content_margin_top = 4
-	score_style.content_margin_bottom = 4
-
-	var top_box := PanelContainer.new()
-	top_box.position = Vector2(20, 16)
-	top_box.add_theme_stylebox_override("panel", score_style)
-	add_child(top_box)
-
-	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 6)
-	top_box.add_child(hbox)
-
-	var home_flag := TextureRect.new()
-	home_flag.texture = GameData.get_team_flag_texture(GameData.home_team_id)
-	home_flag.custom_minimum_size = Vector2(26, 17)
-	home_flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	home_flag.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	home_flag.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	hbox.add_child(home_flag)
-
-	if ResourceLoader.exists("res://assets/textures/hud/we3_score_digits.png"):
-		_digits_tex = load("res://assets/textures/hud/we3_score_digits.png") as Texture2D
-
-	_home_abbr_lbl = Label.new()
-	_home_abbr_lbl.add_theme_font_size_override("font_size", 16)
-	_home_abbr_lbl.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
-	hbox.add_child(_home_abbr_lbl)
-
-	_home_digit_rect = TextureRect.new()
-	_home_digit_rect.custom_minimum_size = Vector2(18, 24)
-	_home_digit_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_home_digit_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_home_digit_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	var at_h := AtlasTexture.new()
-	at_h.atlas = _digits_tex
-	at_h.region = Rect2(0, 0, 16, 22)
-	_home_digit_rect.texture = at_h
-	hbox.add_child(_home_digit_rect)
-
-	_score_label = Label.new()
-	_score_label.add_theme_font_size_override("font_size", 22)
-	_score_label.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
-	hbox.add_child(_score_label)
-
-	_away_digit_rect = TextureRect.new()
-	_away_digit_rect.custom_minimum_size = Vector2(18, 24)
-	_away_digit_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_away_digit_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_away_digit_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	var at_a := AtlasTexture.new()
-	at_a.atlas = _digits_tex
-	at_a.region = Rect2(0, 0, 16, 22)
-	_away_digit_rect.texture = at_a
-	hbox.add_child(_away_digit_rect)
-
-	_away_abbr_lbl = Label.new()
-	_away_abbr_lbl.add_theme_font_size_override("font_size", 16)
-	_away_abbr_lbl.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
-	hbox.add_child(_away_abbr_lbl)
-
-	var away_flag := TextureRect.new()
-	away_flag.texture = GameData.get_team_flag_texture(GameData.away_team_id)
-	away_flag.custom_minimum_size = Vector2(26, 17)
-	away_flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	away_flag.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	away_flag.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	hbox.add_child(away_flag)
-
-	# Top-right WE3 Broadcast Clock + Loss Time + Green-Gold Replay Pill
-	var top_right := PanelContainer.new()
-	top_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	top_right.offset_left = -280
-	top_right.offset_right = -20
-	top_right.offset_top = 16
-	top_right.offset_bottom = 52
-	top_right.add_theme_stylebox_override("panel", score_style)
-	add_child(top_right)
-
-	var tr_hbox := HBoxContainer.new()
-	tr_hbox.alignment = BoxContainer.ALIGNMENT_END
-	tr_hbox.add_theme_constant_override("separation", 8)
-	top_right.add_child(tr_hbox)
-
-	_tactic_badge = Label.new()
-	_tactic_badge.add_theme_font_size_override("font_size", 12)
-	_tactic_badge.add_theme_color_override("font_color", Color(0.65, 0.88, 1.0))
-	tr_hbox.add_child(_tactic_badge)
+	var under := HBoxContainer.new()
+	under.add_theme_constant_override("separation", 3)
+	top.add_child(under)
+	var half_box := PanelContainer.new()
+	half_box.add_theme_stylebox_override("panel", _flat(HUD_BG, 2, 3))
+	half_box.custom_minimum_size = Vector2(76, 0)
+	under.add_child(half_box)
+	_half_label = UI.label("1T", 13, UI.TEXT, 1.0)
+	_half_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	half_box.add_child(_half_label)
+	var tac_box := PanelContainer.new()
+	tac_box.add_theme_stylebox_override("panel", _flat(HUD_BG, 2, 3))
+	under.add_child(tac_box)
+	_tactic_badge = UI.label("", 13, UI.CYAN, 1.0)
+	tac_box.add_child(_tactic_badge)
 	update_tactics(GameData.home_tactic_level, GameData.home_offside_trap)
+	_added_badge = PanelContainer.new()
+	_added_badge.add_theme_stylebox_override("panel", _flat(Color("e11d48"), 2, 3))
+	_added_badge.add_child(UI.label(" + TIEMPO AÑADIDO ", 13, Color.WHITE, 1.0))
+	_added_badge.visible = false
+	under.add_child(_added_badge)
 
-	# Authentic WE3 "LOSS TIME" sprite (hud_03), shown while injury time is being played
-	if ResourceLoader.exists("res://assets/textures/hud/we3_loss_time.png"):
-		_loss_time_rect = TextureRect.new()
-		_loss_time_rect.texture = load("res://assets/textures/hud/we3_loss_time.png") as Texture2D
-		_loss_time_rect.custom_minimum_size = Vector2(88, 18)
-		_loss_time_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		_loss_time_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		_loss_time_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		_loss_time_rect.visible = false
-		tr_hbox.add_child(_loss_time_rect)
-
-	_clock_label = Label.new()
-	_clock_label.add_theme_font_size_override("font_size", 22)
-	_clock_label.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
-	_clock_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
-	_clock_label.add_theme_constant_override("outline_size", 3)
-	tr_hbox.add_child(_clock_label)
-
-	# Authentic WE3 Top-Right Green-Gold "Replay" pill
-	_replay_badge = Label.new()
-	_replay_badge.text = "  Replay  "
-	_replay_badge.add_theme_font_size_override("font_size", 18)
-	_replay_badge.add_theme_color_override("font_color", Color(0.98, 0.96, 0.72))
-	var rep_style := StyleBoxFlat.new()
-	rep_style.bg_color = Color(0.10, 0.34, 0.12, 0.92)
-	rep_style.border_color = Color(0.75, 0.88, 0.42, 0.95)
-	rep_style.set_border_width_all(2)
-	rep_style.set_corner_radius_all(12)
-	_replay_badge.add_theme_stylebox_override("normal", rep_style)
+	_replay_badge = UI.label("  REPETICIÓN  ", 18, UI.DARK, 1.2, 0.18)
+	_replay_badge.add_theme_stylebox_override("normal", _flat(UI.ACCENT, 3, 6))
 	_replay_badge.visible = false
-	tr_hbox.add_child(_replay_badge)
+	_pin(_replay_badge, Control.PRESET_TOP_RIGHT, -190, 20, -24, 56)
 
-	# PK Shootout scoreboard (authentic WE3 bottom-right dark-green PK box)
+	# Tanda de penales
 	_pk_panel = PanelContainer.new()
-	_pk_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_pk_panel.offset_left = -330
-	_pk_panel.offset_right = -20
-	_pk_panel.offset_top = -170
-	_pk_panel.offset_bottom = -108
+	_pk_panel.add_theme_stylebox_override("panel", _flat(HUD_BG, 6, 10, UI.ACCENT, 2))
 	_pk_panel.visible = false
-	var pk_style := StyleBoxFlat.new()
-	pk_style.bg_color = Color(0.04, 0.18, 0.06, 0.88)
-	pk_style.border_color = Color(0.75, 0.88, 0.72, 0.90)
-	pk_style.set_border_width_all(2)
-	pk_style.set_corner_radius_all(2)
-	pk_style.set_content_margin_all(8)
-	_pk_panel.add_theme_stylebox_override("panel", pk_style)
-	add_child(_pk_panel)
+	_pin(_pk_panel, Control.PRESET_TOP_LEFT, 24, 96, 340, 156)
+	var pk := VBoxContainer.new()
+	pk.add_theme_constant_override("separation", 2)
+	_pk_panel.add_child(pk)
+	_pk_home_lbl = UI.label("", 16, UI.TEXT, 0.8)
+	_pk_away_lbl = UI.label("", 16, UI.TEXT, 0.8)
+	pk.add_child(_pk_home_lbl)
+	pk.add_child(_pk_away_lbl)
 
-	var pk_vbox := VBoxContainer.new()
-	pk_vbox.add_theme_constant_override("separation", 2)
-	_pk_panel.add_child(pk_vbox)
-
-	_pk_home_lbl = Label.new()
-	_pk_home_lbl.add_theme_font_size_override("font_size", 15)
-	_pk_home_lbl.add_theme_color_override("font_color", Color(0.95, 0.96, 1.0))
-	pk_vbox.add_child(_pk_home_lbl)
-
-	_pk_away_lbl = Label.new()
-	_pk_away_lbl.add_theme_font_size_override("font_size", 15)
-	_pk_away_lbl.add_theme_color_override("font_color", Color(0.95, 0.96, 1.0))
-	pk_vbox.add_child(_pk_away_lbl)
-
-	# Pre-match PS1 Matchup & Lineup Card
+	# Presentacion del partido
 	_prematch_panel = PanelContainer.new()
-	_prematch_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_prematch_panel.offset_left = -280
-	_prematch_panel.offset_right = 280
-	_prematch_panel.offset_top = -175
-	_prematch_panel.offset_bottom = -105
+	_prematch_panel.add_theme_stylebox_override("panel", _flat(HUD_BG, 6, 10, UI.ACCENT, 2))
 	_prematch_panel.visible = false
-	var pm_style := StyleBoxFlat.new()
-	pm_style.bg_color = Color(0.04, 0.08, 0.22, 0.92)
-	pm_style.border_color = Color(0.98, 0.84, 0.22)
-	pm_style.set_border_width_all(2)
-	pm_style.set_corner_radius_all(2)
-	pm_style.set_content_margin_all(10)
-	_prematch_panel.add_theme_stylebox_override("panel", pm_style)
-	add_child(_prematch_panel)
-
-	_prematch_label = Label.new()
+	_pin(_prematch_panel, Control.PRESET_CENTER_BOTTOM, -330, -240, 330, -172)
+	_prematch_label = UI.label("", 17, UI.TEXT, 0.9, 0.12)
 	_prematch_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_prematch_label.add_theme_font_size_override("font_size", 16)
-	_prematch_label.add_theme_color_override("font_color", Color(0.98, 0.96, 0.88))
 	_prematch_panel.add_child(_prematch_label)
 
-	# Top-right live event log (hidden by default, F12 to toggle)
 	_log_panel = PanelContainer.new()
-	_log_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_log_panel.offset_left = -330
-	_log_panel.offset_right = -16
-	_log_panel.offset_top = 16
-	_log_panel.offset_bottom = 260
 	_log_panel.visible = false
-	_log_panel.add_theme_stylebox_override("panel", sb_style)
-	add_child(_log_panel)
-
-	_log_label = Label.new()
-	_log_label.add_theme_font_size_override("font_size", 11)
-	_log_label.add_theme_color_override("font_color", Color(0.82, 0.96, 0.84))
+	_log_panel.add_theme_stylebox_override("panel", _flat(HUD_BG, 6, 8))
+	_pin(_log_panel, Control.PRESET_TOP_RIGHT, -340, 70, -24, 320)
+	_log_label = UI.label("", 11, UI.TEXT, 0.0)
 	_log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_log_panel.add_child(_log_label)
 
-	# Bottom-left WE3 active player nameplate (Slot 0x30/0x31)
-	var bot_left := PanelContainer.new()
-	bot_left.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	bot_left.offset_left = 20
-	bot_left.offset_right = 276
-	bot_left.offset_top = -96
-	bot_left.offset_bottom = -16
-	if ResourceLoader.exists("res://assets/textures/hud/we3_nameplate_frame.png"):
-		var np_style := StyleBoxTexture.new()
-		np_style.texture = load("res://assets/textures/hud/we3_nameplate_frame.png") as Texture2D
-		np_style.texture_margin_left = 10
-		np_style.texture_margin_right = 10
-		np_style.texture_margin_top = 6
-		np_style.texture_margin_bottom = 6
-		np_style.content_margin_left = 12
-		np_style.content_margin_right = 12
-		np_style.content_margin_top = 6
-		np_style.content_margin_bottom = 6
-		bot_left.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		bot_left.add_theme_stylebox_override("panel", np_style)
-	else:
-		bot_left.add_theme_stylebox_override("panel", sb_style)
-	add_child(bot_left)
-
-	var vbox_pl := VBoxContainer.new()
-	vbox_pl.add_theme_constant_override("separation", 4)
-	bot_left.add_child(vbox_pl)
-
-	var pl_row := HBoxContainer.new()
-	pl_row.add_theme_constant_override("separation", 10)
-	vbox_pl.add_child(pl_row)
-
-	_pos_badge = Label.new()
-	_pos_badge.text = "FW 10"
-	_pos_badge.add_theme_font_size_override("font_size", 16)
-	pl_row.add_child(_pos_badge)
-
-	_player_label = Label.new()
-	_player_label.text = "PLAYER"
-	_player_label.add_theme_font_size_override("font_size", 18)
-	_player_label.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
-	pl_row.add_child(_player_label)
-
-	_card_badge = ColorRect.new()
-	_card_badge.color = Color(0.98, 0.84, 0.12)
-	_card_badge.custom_minimum_size = Vector2(10, 14)
-	_card_badge.visible = false
-	pl_row.add_child(_card_badge)
-
-	_stats_label = Label.new()
-	_stats_label.add_theme_font_size_override("font_size", 10)
-	_stats_label.add_theme_color_override("font_color", Color(0.72, 0.84, 0.98))
-	_stats_label.visible = false
-	vbox_pl.add_child(_stats_label)
-
-	_stamina_bar = ProgressBar.new()
-	_stamina_bar.max_value = 100.0
-	_stamina_bar.value = 100.0
-	_stamina_bar.show_percentage = false
-	_stamina_bar.custom_minimum_size = Vector2(200, 8)
-	_style_ps1_bar(_stamina_bar)
-	vbox_pl.add_child(_stamina_bar)
-
-	_power_bar = ProgressBar.new()
-	_power_bar.max_value = 100.0
-	_power_bar.value = 0.0
-	_power_bar.show_percentage = false
-	_power_bar.custom_minimum_size = Vector2(200, 10)
-	_power_bar.modulate = Color(1.0, 0.45, 0.12)
-	_power_bar.visible = false
-	_style_ps1_bar(_power_bar)
-	vbox_pl.add_child(_power_bar)
-
-	# Bottom-right WE3 2P active player nameplate (visible in 1P vs 2P)
-	_p2_panel = PanelContainer.new()
-	_p2_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_p2_panel.offset_left = -276
-	_p2_panel.offset_right = -20
-	_p2_panel.offset_top = -96
-	_p2_panel.offset_bottom = -16
+	var left := _nameplate(false)
+	_pos_badge = left["pos"]
+	_player_label = left["name"]
+	_card_badge = left["card"]
+	_stamina_bar = left["stamina"]
+	_power_bar = left["power"]
+	var right := _nameplate(true)
+	_p2_panel = right["panel"]
 	_p2_panel.visible = false
-	_p2_panel.add_theme_stylebox_override("panel", bot_left.get_theme_stylebox("panel"))
-	add_child(_p2_panel)
+	_p2_pos_badge = right["pos"]
+	_p2_player_label = right["name"]
+	_p2_card_badge = right["card"]
+	_p2_stamina_bar = right["stamina"]
+	_p2_power_bar = right["power"]
 
-	var vbox_p2 := VBoxContainer.new()
-	vbox_p2.add_theme_constant_override("separation", 4)
-	_p2_panel.add_child(vbox_p2)
-
-	var p2_row := HBoxContainer.new()
-	p2_row.alignment = BoxContainer.ALIGNMENT_END
-	p2_row.add_theme_constant_override("separation", 10)
-	vbox_p2.add_child(p2_row)
-
-	_p2_card_badge = ColorRect.new()
-	_p2_card_badge.color = Color(0.98, 0.84, 0.12)
-	_p2_card_badge.custom_minimum_size = Vector2(10, 14)
-	_p2_card_badge.visible = false
-	p2_row.add_child(_p2_card_badge)
-
-	_p2_player_label = Label.new()
-	_p2_player_label.text = "2P"
-	_p2_player_label.add_theme_font_size_override("font_size", 18)
-	_p2_player_label.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
-	p2_row.add_child(_p2_player_label)
-
-	_p2_pos_badge = Label.new()
-	_p2_pos_badge.text = "FW 10"
-	_p2_pos_badge.add_theme_font_size_override("font_size", 16)
-	p2_row.add_child(_p2_pos_badge)
-
-	_p2_stamina_bar = ProgressBar.new()
-	_p2_stamina_bar.max_value = 100.0
-	_p2_stamina_bar.value = 100.0
-	_p2_stamina_bar.show_percentage = false
-	_p2_stamina_bar.custom_minimum_size = Vector2(200, 8)
-	_style_ps1_bar(_p2_stamina_bar)
-	vbox_p2.add_child(_p2_stamina_bar)
-
-	_p2_power_bar = ProgressBar.new()
-	_p2_power_bar.max_value = 100.0
-	_p2_power_bar.value = 0.0
-	_p2_power_bar.show_percentage = false
-	_p2_power_bar.custom_minimum_size = Vector2(200, 10)
-	_p2_power_bar.visible = false
-	_style_ps1_bar(_p2_power_bar)
-	vbox_p2.add_child(_p2_power_bar)
-
-	# Bottom-center 2D Radar
 	_radar = RadarWidget.new()
-	_radar.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	_radar.custom_minimum_size = Vector2(240, 130)
-	_radar.anchor_left = 0.5
-	_radar.anchor_right = 0.5
-	_radar.anchor_top = 1.0
-	_radar.anchor_bottom = 1.0
-	_radar.offset_left = -120
-	_radar.offset_right = 120
-	_radar.offset_top = -146
-	_radar.offset_bottom = -16
-	add_child(_radar)
+	_pin(_radar, Control.PRESET_CENTER_BOTTOM, -110, -146, 110, -16)
 
-	# Center event banner (GOAL / THROW IN / CORNER)
+	# Franja de eventos (GOL, saque de banda...)
 	_banner_panel = PanelContainer.new()
-	_banner_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_banner_panel.offset_left = -220
-	_banner_panel.offset_right = 220
-	_banner_panel.offset_top = 90
-	_banner_panel.offset_bottom = 156
 	_banner_panel.visible = false
-	var ban_style := StyleBoxFlat.new()
-	ban_style.bg_color = Color(0.1, 0.15, 0.28, 0.92)
-	ban_style.border_color = Color(0.95, 0.8, 0.2)
-	ban_style.set_border_width_all(2)
-	ban_style.set_corner_radius_all(8)
-	_banner_panel.add_theme_stylebox_override("panel", ban_style)
-	add_child(_banner_panel)
-
-	_banner_label = Label.new()
+	var ban := _flat(HUD_BG, 4, 8, UI.ACCENT)
+	ban.set_border_width_all(0)
+	ban.border_width_left = 10
+	ban.border_width_right = 10
+	ban.skew = Vector2(0.25, 0)
+	_banner_panel.add_theme_stylebox_override("panel", ban)
+	_pin(_banner_panel, Control.PRESET_CENTER_TOP, -300, 90, 300, 156)
+	_banner_label = UI.label("", 28, UI.TEXT, 1.3, 0.2)
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_banner_label.add_theme_font_size_override("font_size", 28)
 	_banner_panel.add_child(_banner_label)
 
-	# Yellow / Red Card Toast (top-right)
 	_card_toast = PanelContainer.new()
-	_card_toast.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_card_toast.offset_left = -330
-	_card_toast.offset_right = -20
-	_card_toast.offset_top = 16
-	_card_toast.offset_bottom = 58
 	_card_toast.visible = false
-	_card_toast.add_theme_stylebox_override("panel", sb_style)
-	add_child(_card_toast)
-	var ct_row := HBoxContainer.new()
-	ct_row.add_theme_constant_override("separation", 10)
-	_card_toast.add_child(ct_row)
+	_card_toast.add_theme_stylebox_override("panel", _flat(HUD_BG, 6, 10))
+	_pin(_card_toast, Control.PRESET_TOP_RIGHT, -400, 66, -24, 112)
+	var toast := HBoxContainer.new()
+	toast.add_theme_constant_override("separation", 10)
+	_card_toast.add_child(toast)
 	_card_toast_rect = ColorRect.new()
-	_card_toast_rect.color = Color(0.98, 0.84, 0.12)
-	_card_toast_rect.custom_minimum_size = Vector2(14, 20)
-	ct_row.add_child(_card_toast_rect)
-	_card_toast_label = Label.new()
-	_card_toast_label.add_theme_font_size_override("font_size", 15)
-	_card_toast_label.add_theme_color_override("font_color", Color(0.98, 0.98, 1.0))
-	ct_row.add_child(_card_toast_label)
+	_card_toast_rect.custom_minimum_size = Vector2(16, 24)
+	toast.add_child(_card_toast_rect)
+	_card_toast_label = UI.label("", 15, UI.TEXT, 0.8)
+	toast.add_child(_card_toast_label)
 
-	# Pause / Halftime / Fulltime Modal
+	_build_overlay()
+
+## Pantalla de pausa, medio tiempo y final.
+func _build_overlay() -> void:
+	_overlay_dim = ColorRect.new()
+	_overlay_dim.color = Color(0.01, 0.02, 0.06, 0.62)
+	_overlay_dim.visible = false
+	_pin(_overlay_dim, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
 	_overlay_panel = PanelContainer.new()
-	_overlay_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_overlay_panel.offset_left = -210
-	_overlay_panel.offset_right = 210
-	_overlay_panel.offset_top = -170
-	_overlay_panel.offset_bottom = 170
 	_overlay_panel.visible = false
-	_overlay_panel.add_theme_stylebox_override("panel", ban_style)
-	add_child(_overlay_panel)
+	_overlay_panel.add_theme_stylebox_override("panel", _flat(Color(0.04, 0.06, 0.14, 0.97), 10, 18, UI.ACCENT, 2))
+	_overlay_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_pin(_overlay_panel, Control.PRESET_CENTER, -320, -300, 320, 300)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 9)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_overlay_panel.add_child(box)
 
-	var ov_box := VBoxContainer.new()
-	ov_box.add_theme_constant_override("separation", 12)
-	_overlay_panel.add_child(ov_box)
-
-	_overlay_title = Label.new()
+	_overlay_title = UI.label("", 22, UI.ACCENT, 1.2, 0.2)
 	_overlay_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_overlay_title.add_theme_font_size_override("font_size", 28)
-	ov_box.add_child(_overlay_title)
+	box.add_child(_overlay_title)
+	var head := HBoxContainer.new()
+	head.alignment = BoxContainer.ALIGNMENT_CENTER
+	head.add_theme_constant_override("separation", 22)
+	box.add_child(head)
+	_flag(head, GameData.home_team_id, Vector2(64, 42))
+	_overlay_score = UI.label("", 36, UI.TEXT, 1.3, 0.15)
+	head.add_child(_overlay_score)
+	_flag(head, GameData.away_team_id, Vector2(64, 42))
+	_stats_box = VBoxContainer.new()
+	_stats_box.add_theme_constant_override("separation", 4)
+	box.add_child(_stats_box)
 
-	_overlay_stats = Label.new()
-	_overlay_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_overlay_stats.add_theme_font_size_override("font_size", 16)
-	ov_box.add_child(_overlay_stats)
+	_sub_box = HBoxContainer.new()
+	_sub_box.add_theme_constant_override("separation", 6)
+	_sub_box.visible = false
+	box.add_child(_sub_box)
+	_sub_out_opt = OptionButton.new()
+	_sub_in_opt = OptionButton.new()
+	for opt: OptionButton in [_sub_out_opt, _sub_in_opt]:
+		UI.style_button(opt, 14)
+		opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		opt.clip_text = true
+		_sub_box.add_child(opt)
+	_btn_sub = UI.button("CAMBIAR (0/3)", 14)
+	_btn_sub.pressed.connect(func():
+		if _sub_out_opt.item_count > 0 and _sub_in_opt.item_count > 0:
+			substitution_requested.emit(_sub_out_opt.get_selected_id(), _sub_in_opt.get_selected_id())
+			_refresh_sub_controls(true)
+	)
+	_sub_box.add_child(_btn_sub)
 
-	_btn_primary = Button.new()
-	_btn_primary.text = "Resume"
+	_btn_primary = UI.button("REANUDAR PARTIDO", 19, true)
 	_btn_primary.pressed.connect(func():
 		if MatchState.phase == MatchState.Phase.HALFTIME:
 			next_half_requested.emit()
@@ -801,82 +646,79 @@ func _build_ui() -> void:
 		else:
 			resume_requested.emit()
 	)
-	ov_box.add_child(_btn_primary)
-
-	_sub_box = HBoxContainer.new()
-	_sub_box.add_theme_constant_override("separation", 6)
-	_sub_box.visible = false
-	ov_box.add_child(_sub_box)
-	_sub_out_opt = OptionButton.new()
-	_sub_out_opt.custom_minimum_size = Vector2(130, 30)
-	_sub_box.add_child(_sub_out_opt)
-	_sub_in_opt = OptionButton.new()
-	_sub_in_opt.custom_minimum_size = Vector2(130, 30)
-	_sub_box.add_child(_sub_in_opt)
-	_btn_sub = Button.new()
-	_btn_sub.text = "Sub (0/3)"
-	_btn_sub.pressed.connect(func():
-		if _sub_out_opt.item_count > 0 and _sub_in_opt.item_count > 0:
-			substitution_requested.emit(_sub_out_opt.get_selected_id(), _sub_in_opt.get_selected_id())
-			_refresh_sub_controls(true)
-	)
-	_sub_box.add_child(_btn_sub)
-
-	_btn_rematch = Button.new()
-	_btn_rematch.text = "Restart Match"
+	box.add_child(_btn_primary)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	box.add_child(row)
+	_btn_rematch = UI.button("REINICIAR PARTIDO", 16)
 	_btn_rematch.pressed.connect(func(): rematch_requested.emit())
-	ov_box.add_child(_btn_rematch)
-
-	_btn_menu = Button.new()
-	_btn_menu.text = "Main Menu"
+	_btn_menu = UI.button("MENÚ PRINCIPAL", 16)
 	_btn_menu.pressed.connect(func(): main_menu_requested.emit())
-	ov_box.add_child(_btn_menu)
+	for b: Button in [_btn_rematch, _btn_menu]:
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(b)
+
+
+## Fila de estadistica: valor local, nombre, valor visita y barra repartida.
+class StatBar extends Control:
+	var title := ""
+	var home := 0
+	var away := 0
+	var home_color := Color.WHITE
+	var away_color := Color.CYAN
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(0, 34)
+
+	func _draw() -> void:
+		var f := UI.font(0.9)
+		var w := size.x
+		draw_string(f, Vector2(0, 16), str(home), HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
+		draw_string(f, Vector2(0, 16), str(away), HORIZONTAL_ALIGNMENT_RIGHT, w, 17, Color.WHITE)
+		draw_string(f, Vector2(0, 15), title.to_upper(), HORIZONTAL_ALIGNMENT_CENTER, w, 13, Color("93a0c4"))
+		var total := home + away
+		var share := 0.5 if total == 0 else float(home) / total
+		draw_rect(Rect2(0, 23, w, 6), Color(1, 1, 1, 0.14))
+		if total > 0:
+			draw_rect(Rect2(0, 23, maxf(0.0, w * share - 2.0), 6), home_color)
+			draw_rect(Rect2(w * share + 2.0, 23, maxf(0.0, w * (1.0 - share) - 2.0), 6), away_color)
 
 
 class RadarWidget extends Control:
 	var players: Array[Player] = []
 	var ball: Ball = null
-	var _pitch_tex: Texture2D = null
 
-	func _ready() -> void:
-		if ResourceLoader.exists("res://assets/textures/hud/we3_radar_pitch.png"):
-			_pitch_tex = load("res://assets/textures/hud/we3_radar_pitch.png") as Texture2D
-		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	func _to_radar(pos: Vector3) -> Vector2:
+		var u := (pos.x + PitchBuilder.HALF_LEN) / PitchBuilder.PITCH_LENGTH
+		var v := (pos.z + PitchBuilder.HALF_WID) / PitchBuilder.PITCH_WIDTH
+		return Vector2(clampf(u, 0.02, 0.98) * size.x, clampf(v, 0.02, 0.98) * size.y)
 
 	func _draw() -> void:
-		var rect := Rect2(Vector2.ZERO, size)
-		# Classic WE3 translucent dark-green radar pitch backed by real WE3 hud_03 radar sprite
-		draw_rect(rect, Color(0.03, 0.16, 0.06, 0.56), true)
-		if _pitch_tex != null:
-			draw_texture_rect(_pitch_tex, rect, false)
-		else:
-			var line_col := Color(0.92, 0.96, 0.92, 0.65)
-			draw_rect(rect, line_col, false, 1.5)
-			draw_line(Vector2(size.x * 0.5, 0.0), Vector2(size.x * 0.5, size.y), line_col, 1.0)
-			draw_arc(Vector2(size.x * 0.5, size.y * 0.5), size.y * 0.14, 0.0, TAU, 24, line_col, 1.0)
+		var w := size.x
+		var h := size.y
+		# Translucido para no tapar la jugada
+		draw_style_box(UI.box(Color(0.03, 0.05, 0.12, 0.45), Color.TRANSPARENT, 0, 8, 0), Rect2(Vector2.ZERO, size))
+		var line := Color(1, 1, 1, 0.45)
+		draw_rect(Rect2(4, 4, w - 8, h - 8), line, false, 1.0)
+		draw_line(Vector2(w * 0.5, 4), Vector2(w * 0.5, h - 4), line, 1.0)
+		draw_arc(size * 0.5, h * 0.14, 0.0, TAU, 24, line, 1.0, true)
+		for x in [4.0, w - 4.0 - w * 0.14]:
+			draw_rect(Rect2(x, h * 0.24, w * 0.14, h * 0.52), line, false, 1.0)
 
 		var c0 := GameData.get_team_primary_color(GameData.home_team_id)
 		var c1 := GameData.get_team_primary_color(GameData.away_team_id)
-		# Goalposts on left/right edges
-		var gw := (PitchBuilder.GOAL_WIDTH / PitchBuilder.PITCH_WIDTH) * size.y
-		draw_rect(Rect2(0.0, size.y * 0.5 - gw * 0.5, 3.0, gw), Color(0.95, 0.95, 0.95, 0.85))
-		draw_rect(Rect2(size.x - 3.0, size.y * 0.5 - gw * 0.5, 3.0, gw), Color(0.95, 0.95, 0.95, 0.85))
 		for p in players:
 			if p == null or not is_instance_valid(p) or p.is_sent_off:
 				continue
-			var u := (p.global_position.x + PitchBuilder.HALF_LEN) / PitchBuilder.PITCH_LENGTH
-			var v := (p.global_position.z + PitchBuilder.HALF_WID) / PitchBuilder.PITCH_WIDTH
-			var pt := Vector2(clampf(u, 0.02, 0.98) * size.x, clampf(v, 0.02, 0.98) * size.y)
+			var pt := _to_radar(p.global_position)
 			var col := Color(0.95, 0.85, 0.2) if p.role == Player.Role.GK else (c0 if p.team_side == 0 else c1)
-			draw_rect(Rect2(pt.x - 3.0, pt.y - 3.0, 6.0, 6.0), Color(0.0, 0.0, 0.0, 0.90))
-			draw_rect(Rect2(pt.x - 2.0, pt.y - 2.0, 4.0, 4.0), col)
+			draw_circle(pt, 4.6, Color(0, 0, 0, 0.9), true, -1.0, true)
+			draw_circle(pt, 3.4, col, true, -1.0, true)
 			if p.is_controlled or (ball != null and ball.owner_player == p):
-				var hi := Color(1.0, 0.35, 0.25) if (p.is_human and p.human_slot == 2) else Color(0.25, 0.95, 1.0)
-				draw_rect(Rect2(pt.x - 4.5, pt.y - 4.5, 9.0, 9.0), hi, false, 1.2)
+				var hi := Color(1.0, 0.35, 0.25) if (p.is_human and p.human_slot == 2) else UI.CYAN
+				draw_arc(pt, 6.5, 0.0, TAU, 20, hi, 1.8, true)
 
 		if ball != null and is_instance_valid(ball):
-			var bu := (ball.global_position.x + PitchBuilder.HALF_LEN) / PitchBuilder.PITCH_LENGTH
-			var bv := (ball.global_position.z + PitchBuilder.HALF_WID) / PitchBuilder.PITCH_WIDTH
-			var bpt := Vector2(clampf(bu, 0.01, 0.99) * size.x, clampf(bv, 0.01, 0.99) * size.y)
-			draw_rect(Rect2(bpt.x - 3.0, bpt.y - 3.0, 6.0, 6.0), Color(0.0, 0.0, 0.0, 0.95))
-			draw_rect(Rect2(bpt.x - 2.0, bpt.y - 2.0, 4.0, 4.0), Color(1.0, 0.96, 0.35))
+			var bpt := _to_radar(ball.global_position)
+			draw_circle(bpt, 3.6, Color.BLACK, true, -1.0, true)
+			draw_circle(bpt, 2.4, Color.WHITE, true, -1.0, true)

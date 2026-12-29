@@ -2,13 +2,8 @@ extends Control
 ## Selector de equipos estilo FIFA. Paso 1: equipos. Paso 2: ajustes del partido y tacticas.
 
 const UI := preload("res://scripts/ui/fifa_ui.gd")
+const Hub := preload("res://scripts/ui/prematch_hub.gd")
 const BG_DIR := "res://assets/textures/ui_and_bg/BACKGROUNDS/"
-const STADIUM_LABELS := {
-	"GRDM_C": "National Stadium", "GRDM_D": "Euro Arena", "GRDM_E": "South Dome",
-	"GRDM_F": "Olympic Park", "GRDM_FN": "Night Cup Arena", "GRDM_G": "Classic Ground",
-	"GRDM_H": "World Bowl", "GRDM_I": "Training Pitch", "GRDM_J": "Grand Finale",
-}
-
 # Continentes segun los team_id de la base de datos actual
 const REGIONS := [
 	{"name": "EUROPA", "from": 0, "to": 21},
@@ -25,6 +20,9 @@ var _setup_page: Control
 var _side_page: Control
 var _kit_page: Control
 var _kit_btn: Button
+var _kit_back: Button
+var _teams_back: Button
+var _region_rows: Array[Control] = [null, null]
 var _kit_views: Array[Dictionary] = []
 var _pad1: PadIcon
 var _pad2: PadIcon
@@ -32,15 +30,8 @@ var _choice: int = -1  # -1 = local, 0 = CPU vs CPU, 1 = visitante
 var _p2_joined: bool = false
 var _p1_tag: Label
 var _p2_tag: Label
-var _tac_title: Label
-var _tactic_opt: OptionButton
-var _trap_chk: CheckButton
 var _title: Label
 var _next_btn: Button
-var _kickoff_btn: Button
-var _form_opt: OptionButton
-var _pitch: FormationMiniPitch
-var _xi_labels: Array[Label] = []
 
 func _ready() -> void:
 	UI.add_background(self, BG_DIR + "we3_bg_stadium_night.png")
@@ -96,7 +87,7 @@ func _input(event: InputEvent) -> void:
 		else:
 			_back_to_menu()
 		return
-	if not _teams_page.visible:
+	if not _teams_page.visible and not _kit_page.visible:
 		return
 	var side := -1
 	if event is InputEventKey:
@@ -109,7 +100,8 @@ func _input(event: InputEvent) -> void:
 			JOY_BUTTON_RIGHT_SHOULDER: side = 1
 	if side >= 0:
 		get_viewport().set_input_as_handled()
-		(_cards[side]["team_row"] as Control).grab_focus()
+		var row: Control = _kit_views[side]["sleeve_row"] if _kit_page.visible else _cards[side]["team_row"]
+		row.grab_focus()
 
 # ---------- Paso 0: elegir lado ----------
 
@@ -273,6 +265,7 @@ func _build_teams_page() -> Control:
 		else:
 			_back_to_menu())
 	btns.add_child(back)
+	_teams_back = back
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btns.add_child(spacer)
@@ -347,6 +340,7 @@ func _build_card(side: int) -> Control:
 
 	var region := _selector_row(62, func(dir): _cycle_region(side, dir))
 	v.add_child(region["row"])
+	_region_rows[side] = region["row"]
 	var region_name := _centered("", 20)
 	region["body"].add_child(region_name)
 
@@ -362,7 +356,7 @@ func _build_card(side: int) -> Control:
 	body.add_child(team_name)
 	var flag := UI.picture(null, Vector2(220, 138))
 	body.add_child(flag)
-	var stars := HalfStars.new()
+	var stars := UI.HalfStars.new()
 	stars.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	body.add_child(stars)
 
@@ -425,13 +419,20 @@ func _build_kit_page() -> Control:
 	for side in range(2):
 		var box := VBoxContainer.new()
 		box.alignment = BoxContainer.ALIGNMENT_CENTER
-		box.custom_minimum_size = Vector2(200, 0)
+		box.custom_minimum_size = Vector2(240, 0)
 		var head := _centered("", 17, UI.MUTED, 1.0)
 		box.add_child(head)
 		var shirt := UI.Shirt.new()
 		box.add_child(shirt)
 		var team := _centered("", 20, UI.TEXT, 1.0)
 		box.add_child(team)
+		var sleeves := _selector_row(46, func(_dir): _toggle_sleeves(side))
+		(sleeves["row"] as Button).pressed.connect(func(): _toggle_sleeves(side))
+		var sleeve_text := _centered("", 15, UI.TEXT, 1.0)
+		sleeves["body"].add_child(sleeve_text)
+		box.add_child(sleeves["row"])
+		views[side]["sleeve_row"] = sleeves["row"]
+		views[side]["sleeve_text"] = sleeve_text
 		kits.add_child(box)
 		views[side]["head"] = head
 		views[side]["shirt"] = shirt
@@ -442,9 +443,12 @@ func _build_kit_page() -> Control:
 	row.add_child(_side_text("VISITA", PI / 2))
 	_kit_views = views
 
+	page.add_child(_centered("← → mangas cortas / largas   ·   Q / E (LB / RB) cambiar local o visita   ·   ESC volver", 14, UI.MUTED, 0.4))
+
 	var btns := HBoxContainer.new()
 	page.add_child(btns)
 	var back := UI.button("‹  EQUIPOS", 20)
+	_kit_back = back
 	back.custom_minimum_size = Vector2(180, 50)
 	back.pressed.connect(func(): _show_page(false))
 	btns.add_child(back)
@@ -476,9 +480,61 @@ func _show_kits() -> void:
 		(view["head"] as Label).text = "UNIFORME " + ("LOCAL" if side == 0 else "VISITA")
 		(view["team"] as Label).text = "Por sortear" if unknown else str(GameData.get_team(tid).get("team_name", ""))
 		(view["captain"] as Label).text = ""
+		(view["sleeve_row"] as Button).disabled = unknown
+		_paint_sleeves(side)
 		if not unknown:
 			_spawn_captain(side, tid)
+	_wire_kits()
 	_kit_btn.grab_focus.call_deferred()
+
+func _long_sleeves(side: int) -> bool:
+	return GameData.home_long_sleeves if side == 0 else GameData.away_long_sleeves
+
+func _paint_sleeves(side: int) -> void:
+	var view: Dictionary = _kit_views[side]
+	(view["sleeve_text"] as Label).text = "MANGAS LARGAS" if _long_sleeves(side) else "MANGAS CORTAS"
+	var shirt: Control = view["shirt"]
+	shirt.long_sleeves = _long_sleeves(side)
+	shirt.queue_redraw()
+
+func _toggle_sleeves(side: int) -> void:
+	if (_kit_views[side]["sleeve_row"] as Button).disabled:
+		return
+	if side == 0:
+		GameData.home_long_sleeves = not GameData.home_long_sleeves
+	else:
+		GameData.away_long_sleeves = not GameData.away_long_sleeves
+	_paint_sleeves(side)
+	SoundFX.play_sfx("kick")
+	# Se vuelve a crear el capitan 3D para que se vea el cambio
+	var old: Node = _kit_views[side]["player"]
+	if old != null:
+		old.get_parent().remove_child(old)
+		old.queue_free()
+		_spawn_captain(side, GameData.home_team_id if side == 0 else GameData.away_team_id)
+
+## Flechas en la pantalla de uniformes: mangas local, mangas visita y botones de abajo.
+func _wire_kits() -> void:
+	var local: Control = _kit_views[0]["sleeve_row"]
+	var away: Button = _kit_views[1]["sleeve_row"]
+	away.focus_mode = Control.FOCUS_NONE if away.disabled else Control.FOCUS_ALL
+	var second: Control = local if away.disabled else away
+	UI.link(local, null, _kit_btn if away.disabled else away, null, null)
+	if not away.disabled:
+		UI.link(away, local, _kit_btn, null, null)
+	UI.link(_kit_back, local, null, null, _kit_btn)
+	UI.link(_kit_btn, second, null, _kit_back, null)
+
+## Flechas en la seleccion de equipos: continente, equipo y botones de abajo.
+func _wire_teams() -> void:
+	for side in range(2):
+		var region: Control = _region_rows[side]
+		var team: Control = _cards[side]["team_row"]
+		var below: Control = _teams_back if side == 0 else _next_btn
+		UI.link(region, null, team, null, null)
+		UI.link(team, region, below, null, null)
+	UI.link(_teams_back, _cards[0]["team_row"], null, null, _next_btn)
+	UI.link(_next_btn, _cards[1]["team_row"], null, _teams_back, null)
 
 ## La base de datos no marca capitan: se usa el titular de campo con mejor media.
 func _captain_index(tid: int) -> int:
@@ -511,111 +567,15 @@ func _clear_captains() -> void:
 			(view["player"] as Node).queue_free()
 			view["player"] = null
 
-# ---------- Paso 2: ajustes ----------
+# ---------- Paso 2: menu previo estilo FIFA ----------
 
 func _build_setup_page() -> Control:
-	var page := VBoxContainer.new()
-	page.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	page.add_theme_constant_override("separation", 12)
-	var row := HBoxContainer.new()
-	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	row.add_theme_constant_override("separation", 16)
-	page.add_child(row)
-
-	var match_col := _panel(row, "PARTIDO")
-	var halves := [60.0, 120.0, 180.0]
-	_option(match_col, "Duración por tiempo", ["1 minuto", "2 minutos", "3 minutos"], maxi(0, halves.find(GameData.half_duration_seconds)), func(i): GameData.half_duration_seconds = halves[i])
-	_option(match_col, "Dificultad", ["Fácil", "Normal", "Difícil"], GameData.ai_difficulty, func(i): GameData.ai_difficulty = i)
-	var stadiums: Array = []
-	for s in GameData.STADIUM_NAMES:
-		stadiums.append(STADIUM_LABELS.get(s, s))
-	_option(match_col, "Estadio", stadiums, GameData.STADIUM_NAMES.find(GameData.selected_stadium), func(i): GameData.selected_stadium = GameData.STADIUM_NAMES[i])
-	_option(match_col, "Horario", ["Día", "Noche"], int(GameData.stadium_is_night), func(i): GameData.stadium_is_night = (i == 1))
-	_option(match_col, "Clima", ["Despejado", "Lluvia"], int(GameData.stadium_is_rain), func(i): GameData.stadium_is_rain = (i == 1))
-
-	var tac_col := _panel(row, "TÁCTICAS")
-	_tac_title = tac_col.get_child(0) as Label
-	_form_opt = _option(tac_col, "Formación", GameData.FORMATIONS, 0, func(i):
-		if GameData.human_side == 1:
-			GameData.away_formation = GameData.FORMATIONS[i]
-			GameData.away_formation_manual = true
-		else:
-			GameData.home_formation = GameData.FORMATIONS[i]
-			GameData.home_formation_manual = true
-		_refresh())
-	_pitch = FormationMiniPitch.new()
-	_pitch.custom_minimum_size = Vector2(0, 150)
-	tac_col.add_child(_pitch)
-	_tactic_opt = _option(tac_col, "Mentalidad", ["Defensiva", "Normal", "Ofensiva"], 1, func(i):
-		if GameData.human_side == 1:
-			GameData.away_tactic_level = i
-		else:
-			GameData.home_tactic_level = i)
-	var trap := CheckButton.new()
-	_trap_chk = trap
-	trap.text = "Trampa del fuera de juego"
-	trap.toggled.connect(func(on):
-		if GameData.human_side == 1:
-			GameData.away_offside_trap = on
-		else:
-			GameData.home_offside_trap = on)
-	tac_col.add_child(trap)
-	var forms := ["Muy mala", "Mala", "Normal", "Buena", "Óptima"]
-	_option(tac_col, "Estado local", forms, GameData.team_condition[0], func(i): GameData.team_condition[0] = i)
-	_option(tac_col, "Estado visitante", forms, GameData.team_condition[1], func(i): GameData.team_condition[1] = i)
-
-	var xi_col := _panel(row, "ALINEACIONES")
-	var xi_row := HBoxContainer.new()
-	xi_row.add_theme_constant_override("separation", 20)
-	xi_col.add_child(xi_row)
-	for side in range(2):
-		var l := UI.label("", 14, UI.TEXT, 0.2)
-		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		l.clip_text = true
-		xi_row.add_child(l)
-		_xi_labels.append(l)
-
-	var btns := HBoxContainer.new()
-	page.add_child(btns)
-	var back := UI.button("‹  UNIFORMES", 20)
-	back.custom_minimum_size = Vector2(180, 50)
-	back.pressed.connect(_show_kits)
-	btns.add_child(back)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btns.add_child(spacer)
-	_kickoff_btn = UI.button("¡SAQUE INICIAL!", 24, true)
-	_kickoff_btn.custom_minimum_size = Vector2(300, 50)
-	_kickoff_btn.pressed.connect(_kickoff)
-	btns.add_child(_kickoff_btn)
-	return page
-
-func _panel(parent: Control, heading: String) -> VBoxContainer:
-	var card := PanelContainer.new()
-	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.add_theme_stylebox_override("panel", UI.box(UI.PANEL, Color(1, 1, 1, 0.08), 1, 14, 16))
-	parent.add_child(card)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 8)
-	card.add_child(v)
-	v.add_child(UI.label(heading, 18, UI.ACCENT, 1.0, 0.2))
-	return v
-
-func _option(parent: Control, text: String, items: Array, selected: int, on_change: Callable) -> OptionButton:
-	var row := HBoxContainer.new()
-	parent.add_child(row)
-	var l := UI.label(text, 15, UI.MUTED)
-	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(l)
-	var opt := OptionButton.new()
-	UI.style_button(opt, 15)
-	opt.custom_minimum_size = Vector2(180, 36)
-	for item in items:
-		opt.add_item(str(item))
-	opt.select(clampi(selected, 0, items.size() - 1))
-	opt.item_selected.connect(on_change)
-	row.add_child(opt)
-	return opt
+	var hub := Hub.new()
+	hub.ovr_of = _player_ovr
+	hub.stars_of = func(tid: int) -> float: return _stars_for(_team_rating(tid))
+	hub.back_pressed.connect(_show_kits)
+	hub.kickoff_pressed.connect(_kickoff)
+	return hub
 
 # ---------- Logica ----------
 
@@ -623,18 +583,15 @@ func _show_page(setup: bool) -> void:
 	_side_page.visible = false
 	_kit_page.visible = false
 	_clear_captains()
-	if setup:
-		var away := GameData.human_side == 1
-		_tac_title.text = "TÁCTICAS (%s)" % ("VISITA" if away else "LOCAL")
-		_tactic_opt.select(GameData.away_tactic_level if away else GameData.home_tactic_level)
-		_trap_chk.set_pressed_no_signal(GameData.away_offside_trap if away else GameData.home_offside_trap)
-		_refresh()
 	_teams_page.visible = not setup
-	_setup_page.visible = setup
+	_setup_page.visible = false
+	if setup:
+		_setup_page.open()
 	var mode_names := {"world_cup": "COPA DEL MUNDO", "cup": "COPA", "league": "LIGA", "option": "AJUSTES", "exhibition": "PARTIDO RÁPIDO"}
 	_title.text = "%s  /  %s" % [mode_names.get(GameData.game_mode, "PARTIDO"), "PREPARACIÓN" if setup else "SELECCIÓN DE EQUIPOS"]
-	var target: Control = _kickoff_btn if setup else _cards[GameData.human_side]["team_row"]
-	target.grab_focus.call_deferred()
+	if not setup:
+		_wire_teams()
+		(_cards[GameData.human_side]["team_row"] as Control).grab_focus.call_deferred()
 
 func _region_of(tid: int) -> int:
 	for i in range(REGIONS.size()):
@@ -720,12 +677,6 @@ func _refresh() -> void:
 		var stars: Control = card["stars"]
 		stars.value = _stars_for(_team_rating(tid))
 		stars.queue_redraw()
-		_xi_labels[side].text = _starting_xi(tid)
-	var formation := GameData.resolve_formation(GameData.human_side)
-	_form_opt.select(maxi(0, GameData.FORMATIONS.find(formation)))
-	_pitch.formation_name = formation
-	_pitch.team_color = GameData.get_team_primary_color(GameData.away_team_id if GameData.human_side == 1 else GameData.home_team_id)
-	_pitch.queue_redraw()
 
 # Peso de cada estadistica en la media de un jugador, segun su posicion
 const OVR_WEIGHTS := {
@@ -784,14 +735,6 @@ func _line_rating(tid: int, groups: Array) -> int:
 			count += 1
 	return roundi(total / maxi(1, count))
 
-func _starting_xi(tid: int) -> String:
-	var players: Array = GameData.get_team(tid).get("players", [])
-	var lines: PackedStringArray = [GameData.get_team_abbr(tid), ""]
-	for i in range(mini(11, players.size())):
-		var p: Dictionary = players[i]
-		lines.append("%d  %s  %s" % [int(p.get("shirt_number", i + 1)), str(p.get("pos_group", "")), str(p.get("name", ""))])
-	return "\n".join(lines)
-
 func _back_to_menu() -> void:
 	Engine.set_meta("skip_title", true)
 	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
@@ -822,54 +765,3 @@ class PadIcon extends Control:
 		var arrow := Color(1, 1, 1, 0.7)
 		draw_colored_polygon(PackedVector2Array([Vector2(4, 46), Vector2(20, 34), Vector2(20, 58)]), arrow)
 		draw_colored_polygon(PackedVector2Array([Vector2(size.x - 4, 46), Vector2(size.x - 20, 34), Vector2(size.x - 20, 58)]), arrow)
-
-
-class HalfStars extends Control:
-	var value: float = 3.0
-
-	func _init() -> void:
-		custom_minimum_size = Vector2(150, 28)
-		mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	func _draw() -> void:
-		for i in range(5):
-			var c := Vector2(15 + i * 30, 14)
-			var pts := PackedVector2Array()
-			for k in range(10):
-				var r := 13.0 if k % 2 == 0 else 5.6
-				pts.append(c + Vector2.from_angle(-PI / 2 + k * PI / 5) * r)
-			draw_colored_polygon(pts, Color(1, 1, 1, 0.18))
-			var fill := value - i
-			if fill >= 1.0:
-				draw_colored_polygon(pts, Color("f2d675"))
-			elif fill >= 0.5:
-				# media estrella: puntas del lado izquierdo (indices 5..9 y 0)
-				var half := pts.slice(5)
-				half.append(pts[0])
-				draw_colored_polygon(half, Color("f2d675"))
-
-
-class FormationMiniPitch extends Control:
-	var formation_name: String = "4-4-2"
-	var team_color: Color = Color.CYAN
-
-	func _draw() -> void:
-		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.28, 0.16), true)
-		var line := Color(1, 1, 1, 0.55)
-		draw_rect(Rect2(Vector2.ZERO, size), line, false, 1.5)
-		draw_line(Vector2(size.x * 0.5, 0), Vector2(size.x * 0.5, size.y), line, 1.0)
-		draw_arc(size * 0.5, size.y * 0.18, 0.0, TAU, 24, line, 1.0)
-		draw_rect(Rect2(0, size.y * 0.22, size.x * 0.14, size.y * 0.56), line, false, 1.0)
-		draw_rect(Rect2(size.x * 0.86, size.y * 0.22, size.x * 0.14, size.y * 0.56), line, false, 1.0)
-		# Portero + lineas repartidas segun los numeros de la formacion
-		var points: Array[Vector2] = [Vector2(0.07, 0.5)]
-		var parts := formation_name.split("-")
-		var xs := [0.25, 0.50, 0.78]
-		for i in range(mini(3, parts.size())):
-			var n := parts[i].to_int()
-			for k in range(n):
-				points.append(Vector2(xs[i], (k + 1.0) / (n + 1.0)))
-		for i in range(points.size()):
-			var pt := points[i] * size
-			draw_circle(pt, 7.0, Color(0.03, 0.05, 0.1))
-			draw_circle(pt, 5.5, Color.YELLOW if i == 0 else team_color)

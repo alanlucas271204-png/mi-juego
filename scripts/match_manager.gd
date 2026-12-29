@@ -132,6 +132,28 @@ static func assign_lineup(roster: Array, template: Array) -> Array[int]:
 					break
 	return out
 
+## Los 11 de un equipo para una formacion (indices del plantel, en orden de puesto).
+## Respeta los cambios hechos en "Gestion del equipo".
+static func lineup_for(tid: int, form_name: String) -> Array[int]:
+	var roster: Array = GameData.get_team(tid).get("players", [])
+	var template: Array = FORMATION_TEMPLATES.get(form_name, FORMATION_TEMPLATES["4-4-2"])
+	if not GameData.custom_lineups.has(tid):
+		return assign_lineup(roster, template)
+	var custom: Dictionary = GameData.custom_lineups[tid]
+	var ids: Array[int] = []
+	ids.assign(custom["ids"])
+	if custom["formation"] == form_name:
+		return ids
+	# Cambio la formacion: los mismos 11 se reparten en los puestos nuevos
+	ids.sort()
+	var chosen: Array = []
+	for i in ids:
+		chosen.append(roster[i])
+	var out: Array[int] = []
+	for k in assign_lineup(chosen, template):
+		out.append(ids[k])
+	return out
+
 var pitch: PitchBuilder
 var ball: Ball
 var cam: BroadcastCamera
@@ -248,7 +270,7 @@ func _spawn_team_side(side: int, tid: int, is_human_team: bool, slot_num: int = 
 	var roster: Array = team_data.get("players", [])
 	var form_name := GameData.resolve_formation(side)
 	var template: Array = FORMATION_TEMPLATES.get(form_name, FORMATION_TEMPLATES["4-4-2"])
-	var lineup: Array[int] = assign_lineup(roster, template)
+	var lineup: Array[int] = lineup_for(tid, form_name)
 	for i in range(11):
 		var slot: Dictionary = template[i]
 		var px := float(slot["x"]) if side == 0 else -float(slot["x"])
@@ -297,7 +319,7 @@ func _setup_kickoff(kicking_team: int) -> void:
 	var h_abbr := GameData.get_team_abbr(GameData.home_team_id)
 	var a_abbr := GameData.get_team_abbr(GameData.away_team_id)
 	var prefix := (GameData.get_cup_round_name() + " — ") if GameData.cup_active else ""
-	hud.show_banner("%sKICK OFF!  %s vs %s" % [prefix, h_abbr, a_abbr], 1.4)
+	hud.show_banner("%sSAQUE INICIAL   %s vs %s" % [prefix, h_abbr, a_abbr], 1.4)
 	if MatchState.current_half == 1 and MatchState.home_score == 0 and MatchState.away_score == 0:
 		var h_name := str(GameData.get_team(GameData.home_team_id).get("team_name", h_abbr))
 		var a_name := str(GameData.get_team(GameData.away_team_id).get("team_name", a_abbr))
@@ -328,7 +350,7 @@ func _process(delta: float) -> void:
 		if tac_changed:
 			var t_names := ["DEFENSIVE", "NORMAL", "ATTACKING"]
 			hud.update_tactics(GameData.home_tactic_level, GameData.home_offside_trap)
-			hud.show_banner("TACTIC: %s" % t_names[GameData.home_tactic_level], 1.1)
+			hud.show_banner("TÁCTICA: %s" % t_names[GameData.home_tactic_level], 1.1)
 
 	if MatchState.phase == MatchState.Phase.PAUSED or MatchState.phase == MatchState.Phase.HALFTIME or MatchState.phase == MatchState.Phase.FULLTIME:
 		return
@@ -439,7 +461,7 @@ func _process(delta: float) -> void:
 				SoundFX.stop_crowd_ambience()
 				SoundFX.play_music("07RESULT")
 			elif MatchState.current_half == 4 and GameData.extra_time_enabled and MatchState.home_score == MatchState.away_score:
-				hud.show_banner("EXTRA TIME TIED — PK SHOOTOUT!", 2.0)
+				hud.show_banner("EMPATE: ¡TANDA DE PENALES!", 2.0)
 				_start_pk_shootout()
 			else:
 				MatchState.set_phase(MatchState.Phase.FULLTIME)
@@ -551,7 +573,7 @@ func _on_goal_detected(scoring_team: int) -> void:
 	var goal_min := MatchState.get_display_minutes()
 	if pitch != null:
 		pitch.trigger_goal_net_ripple(scoring_team)
-	hud.show_banner("GOAL!!  %s (%d')  [%d - %d]" % [scorer, goal_min, MatchState.home_score, MatchState.away_score], 2.5)
+	hud.show_banner("¡GOOOL!  %s %d'   %d - %d" % [scorer, goal_min, MatchState.home_score, MatchState.away_score], 2.5)
 	SoundFX.play_sfx("whistle")
 	SoundFX.play_sfx("cheer")
 	SoundFX.play_commentary("goal", scorer)
@@ -610,22 +632,22 @@ func _on_out_of_bounds(event_type: String, restart_pos: Vector3, restart_team: i
 	match event_type:
 		"throw_in":
 			MatchState.set_phase(MatchState.Phase.OUT_THROW_IN)
-			hud.show_banner("THROW IN", 1.1)
+			hud.show_banner("SAQUE DE BANDA", 1.1)
 		"corner":
 			MatchState.set_phase(MatchState.Phase.OUT_CORNER)
-			hud.show_banner("CORNER KICK", 1.1)
+			hud.show_banner("TIRO DE ESQUINA", 1.1)
 		"goal_kick":
 			MatchState.set_phase(MatchState.Phase.OUT_GOAL_KICK)
-			hud.show_banner("GOAL KICK", 1.1)
+			hud.show_banner("SAQUE DE META", 1.1)
 		"foul":
 			MatchState.set_phase(MatchState.Phase.OUT_FREE_KICK)
-			hud.show_banner("FOUL! FREE KICK", 1.3)
+			hud.show_banner("¡FALTA!  TIRO LIBRE", 1.3)
 		"penalty":
 			MatchState.set_phase(MatchState.Phase.OUT_FREE_KICK)
-			hud.show_banner("PENALTY KICK!", 1.5)
+			hud.show_banner("¡PENAL!", 1.5)
 		"offside":
 			MatchState.set_phase(MatchState.Phase.OUT_FREE_KICK)
-			hud.show_banner("OFFSIDE!", 1.3)
+			hud.show_banner("¡FUERA DE JUEGO!", 1.3)
 
 func _execute_set_piece_restart() -> void:
 	ball.place_at(_pending_restart_pos)
@@ -778,26 +800,36 @@ func _start_second_half() -> void:
 	SoundFX.start_crowd_ambience()
 
 func _on_substitution_requested(starter_slot: int, bench_idx: int) -> void:
-	if MatchState.subs_used[0] >= 3:
+	var side := _sub_side()
+	if MatchState.subs_used[side] >= 3:
 		return
-	var roster: Array = GameData.get_team(GameData.home_team_id).get("players", [])
-	if bench_idx < 11 or bench_idx >= roster.size():
+	var tid := GameData.home_team_id if side == 0 else GameData.away_team_id
+	var roster: Array = GameData.get_team(tid).get("players", [])
+	if bench_idx < 0 or bench_idx >= roster.size() or bench_idx in MatchState.subbed_out[side]:
 		return
 	var target_p: Player = null
 	for p in players:
-		if p.team_side == 0 and p.slot_index == starter_slot and not p.is_sent_off:
+		if p.team_side != side:
+			continue
+		if p.roster_slot == bench_idx:
+			return  # ya esta en la cancha
+		if p.slot_index == starter_slot and not p.is_sent_off:
 			target_p = p
-			break
 	if target_p == null:
 		return
+	MatchState.subbed_out[side].append(target_p.roster_slot)
 	var old_name := target_p.player_name
 	var rec: Dictionary = roster[bench_idx]
 	target_p.player_name = str(rec.get("name", "Sub"))
 	target_p.apply_profile(rec, bench_idx)
 	target_p.stamina = 100.0
 	target_p.yellow_cards = 0
-	MatchState.subs_used[0] += 1
-	MatchState.log_event("SUB (%d/3): OUT %s -> IN %s" % [MatchState.subs_used[0], old_name, target_p.player_name])
+	MatchState.subs_used[side] += 1
+	MatchState.log_event("SUB (%d/3): OUT %s -> IN %s" % [MatchState.subs_used[side], old_name, target_p.player_name])
+
+## El que juega contra la CPU cambia a su equipo; con dos jugadores, el local.
+func _sub_side() -> int:
+	return 1 if (GameData.human_side == 1 and not GameData.is_two_player) else 0
 
 func _restart_match() -> void:
 	Engine.time_scale = 1.0
@@ -878,7 +910,7 @@ func _setup_pk_turn() -> void:
 	var round_num := (_pk_kick_index / 2) + 1
 	var t_abbr := GameData.get_team_abbr(GameData.home_team_id if team == 0 else GameData.away_team_id)
 	hud.update_pk_board(_pk_results, true)
-	hud.show_banner("PK ROUND %d — %s" % [round_num, t_abbr], 1.4)
+	hud.show_banner("PENAL %d — %s" % [round_num, t_abbr], 1.4)
 	SoundFX.play_sfx("whistle")
 
 func _process_pk_shootout(delta: float) -> void:
@@ -925,7 +957,7 @@ func _resolve_pk_turn(scored: bool) -> void:
 	var h_str := "".join(_pk_results[0])
 	var a_str := "".join(_pk_results[1])
 	hud.update_pk_board(_pk_results, true)
-	hud.show_banner("%s!  PK: %d [%s] - %d [%s]" % ["GOAL" if scored else "SAVED / MISS", MatchState.home_score, h_str, MatchState.away_score, a_str], 1.7)
+	hud.show_banner("%s!  PENALES: %d [%s] - %d [%s]" % ["¡GOL" if scored else "¡FALLADO", MatchState.home_score, h_str, MatchState.away_score, a_str], 1.7)
 
 	# Check shootout completion (5 rounds + sudden death)
 	var h_taken: int = _pk_results[0].size()

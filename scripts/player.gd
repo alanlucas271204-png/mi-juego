@@ -148,6 +148,7 @@ func _build_model() -> void:
 		# WE3 models face +Z; rotate 180 deg so -Z is forward in Godot
 		_model_root.rotation.y = PI
 		add_child(_model_root)
+		_apply_sleeves(_model_root)
 		_apply_kit_material(_model_root)
 		_anim_player = _find_anim_player(_model_root)
 		if _anim_player != null:
@@ -155,6 +156,67 @@ func _build_model() -> void:
 			if not _anim_player.has_animation_library("we3"):
 				_anim_player.add_animation_library("we3", lib)
 			_play_anim("idle")
+
+## Mangas: record_01 trae los brazos de manga corta. Para manga larga se usa la misma malla,
+## pero la piel del brazo y antebrazo pasa a mostrar la tela de la manga del equipo (la mano queda igual).
+## El portero usa siempre su manga larga original (record_20).
+static var _long_mesh_cache := {}
+
+func _apply_sleeves(root: Node) -> void:
+	var is_gk := role == Role.GK
+	var chosen := GameData.home_long_sleeves if team_side == 0 else GameData.away_long_sleeves
+	var packed := load("res://assets/3d/players/record_%s.gltf" % ("20" if is_gk else "01")) as PackedScene
+	if packed == null:
+		return
+	var source := packed.instantiate()
+	for part: String in ["02_R_UpperArm", "03_R_Forearm", "04_L_UpperArm", "05_L_Forearm"]:
+		var dst := root.find_child(part, true, false) as MeshInstance3D
+		var src := source.find_child(part, true, false) as MeshInstance3D
+		if dst == null or src == null:
+			continue
+		if chosen and not is_gk:
+			if not _long_mesh_cache.has(part):
+				_long_mesh_cache[part] = _make_long_sleeve(src.mesh, part.ends_with("Forearm"))
+			dst.mesh = _long_mesh_cache[part]
+		else:
+			dst.mesh = src.mesh
+	source.free()
+
+## Copia una malla de brazo cambiando las UV (en pixeles del atlas de 256x256) de la piel a la manga.
+static func _make_long_sleeve(source: Mesh, forearm: bool) -> ArrayMesh:
+	var out := ArrayMesh.new()
+	for surface in range(source.get_surface_count()):
+		var arrays := source.surface_get_arrays(surface)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+		var index: PackedInt32Array = PackedInt32Array(range(verts.size()))
+		if arrays[Mesh.ARRAY_INDEX] != null and not (arrays[Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty():
+			index = arrays[Mesh.ARRAY_INDEX]
+		var new_verts := PackedVector3Array()
+		var new_uvs := PackedVector2Array()
+		for t in range(0, index.size(), 3):
+			var ids := [index[t], index[t + 1], index[t + 2]]
+			var lowest := minf(verts[ids[0]].y, minf(verts[ids[1]].y, verts[ids[2]].y))
+			var is_skin := maxf(uvs[ids[0]].y, maxf(uvs[ids[1]].y, uvs[ids[2]].y)) > 0.5
+			for i: int in ids:
+				var uv := uvs[i]
+				var v := uv.y * 256.0
+				if forearm:
+					# Por debajo de la muñeca (y < -0.093) es la mano: se deja como esta
+					if is_skin and lowest > -0.093:
+						v = clampf(98.0 + (v - 224.0) * 20.0 / 22.0, 100.0, 117.0)
+				elif is_skin:
+					v = clampf(104.0 + (v - 200.0) * 8.0 / 14.0, 104.0, 112.0)
+				elif v > 112.0:
+					v = 112.0  # sin puño a mitad del brazo
+				new_verts.append(verts[i])
+				new_uvs.append(Vector2(uv.x, v / 256.0))
+		var result := []
+		result.resize(Mesh.ARRAY_MAX)
+		result[Mesh.ARRAY_VERTEX] = new_verts
+		result[Mesh.ARRAY_TEX_UV] = new_uvs
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, result)
+	return out
 
 func _apply_kit_material(root: Node) -> void:
 	var kit_tex := GameData.get_team_kit_texture(team_id)
@@ -391,12 +453,12 @@ func _build_indicators() -> void:
 
 	_name_label = Label3D.new()
 	_name_label.text = player_name
-	_name_label.font_size = 36
+	_name_label.font_size = 48
 	_name_label.pixel_size = 0.008
 	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_name_label.modulate = Color(1.0, 0.95, 0.45)
-	_name_label.outline_size = 6
-	_name_label.position = Vector3(0.0, 2.25, 0.0)
+	_name_label.modulate = Color.WHITE
+	_name_label.outline_size = 14
+	_name_label.position = Vector3(0.0, 2.65, 0.0)
 	_name_label.visible = false
 	add_child(_name_label)
 

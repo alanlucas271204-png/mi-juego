@@ -39,6 +39,7 @@ var passes_completed: Array[int] = [0, 0]
 var possession_time: Array[float] = [0.0, 0.0]
 var subs_used: Array[int] = [0, 0]
 var gk_rush: Array[bool] = [false, false]
+var subbed_out: Array = [[], []]  # indices del plantel que ya salieron (no pueden volver)
 var event_log: Array[String] = []
 
 func log_event(msg: String) -> void:
@@ -67,6 +68,7 @@ func reset_match() -> void:
 	gk_rush = [false, false]
 	possession_time = [0.0, 0.0]
 	subs_used = [0, 0]
+	subbed_out = [[], []]
 	event_log.clear()
 	score_changed.emit(home_score, away_score)
 	half_changed.emit(current_half)

@@ -64,6 +64,13 @@ static func picture(tex: Texture2D, min_size: Vector2, nearest: bool = true) -> 
 		t.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	return t
 
+## Fija a donde va el foco con cada flecha del teclado (null = se queda donde esta).
+static func link(c: Control, up: Control, down: Control, left: Control, right: Control) -> void:
+	c.focus_neighbor_top = c.get_path_to(up if up != null else c)
+	c.focus_neighbor_bottom = c.get_path_to(down if down != null else c)
+	c.focus_neighbor_left = c.get_path_to(left if left != null else c)
+	c.focus_neighbor_right = c.get_path_to(right if right != null else c)
+
 static func full_rect(c: Control) -> Control:
 	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	return c
@@ -112,6 +119,7 @@ class Stars extends Control:
 class Shirt extends Control:
 	var main_color: Color = Color.WHITE
 	var trim_color: Color = Color.BLACK
+	var long_sleeves: bool = false
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(150, 140)
@@ -120,11 +128,41 @@ class Shirt extends Control:
 	func _draw() -> void:
 		var s := minf(size.x, size.y)
 		var o := (size - Vector2(s, s)) * 0.5
+		var outline := [Vector2(.32, .08), Vector2(.41, .08), Vector2(.5, .18), Vector2(.59, .08), Vector2(.68, .08), Vector2(.98, .28), Vector2(.86, .48), Vector2(.74, .41), Vector2(.74, .95), Vector2(.26, .95), Vector2(.26, .41), Vector2(.14, .48), Vector2(.02, .28)]
+		var cuffs := [[Vector2(.98, .28), Vector2(.86, .48)], [Vector2(.02, .28), Vector2(.14, .48)]]
+		if long_sleeves:
+			outline = [Vector2(.32, .08), Vector2(.41, .08), Vector2(.5, .18), Vector2(.59, .08), Vector2(.68, .08), Vector2(.86, .20), Vector2(1.0, .84), Vector2(.86, .87), Vector2(.74, .41), Vector2(.74, .95), Vector2(.26, .95), Vector2(.26, .41), Vector2(.14, .87), Vector2(0.0, .84), Vector2(.14, .20)]
+			cuffs = [[Vector2(.99, .81), Vector2(.855, .84)], [Vector2(.01, .81), Vector2(.145, .84)]]
 		var body := PackedVector2Array()
-		for p in [Vector2(.32, .08), Vector2(.41, .08), Vector2(.5, .18), Vector2(.59, .08), Vector2(.68, .08), Vector2(.98, .28), Vector2(.86, .48), Vector2(.74, .41), Vector2(.74, .95), Vector2(.26, .95), Vector2(.26, .41), Vector2(.14, .48), Vector2(.02, .28)]:
+		for p in outline:
 			body.append(o + p * s)
 		draw_colored_polygon(body, main_color)
-		for seg in [[Vector2(.98, .28), Vector2(.86, .48)], [Vector2(.02, .28), Vector2(.14, .48)], [Vector2(.41, .08), Vector2(.5, .18)], [Vector2(.5, .18), Vector2(.59, .08)], [Vector2(.26, .93), Vector2(.74, .93)]]:
+		for seg in cuffs + [[Vector2(.41, .08), Vector2(.5, .18)], [Vector2(.5, .18), Vector2(.59, .08)], [Vector2(.26, .93), Vector2(.74, .93)]]:
 			draw_line(o + seg[0] * s, o + seg[1] * s, trim_color, s * 0.045, true)
 		body.append(body[0])
 		draw_polyline(body, Color(1, 1, 1, 0.55), 1.5, true)
+
+## Estrellas con medias estrellas (valoracion del equipo).
+class HalfStars extends Control:
+	var value: float = 3.0
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(150, 28)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		for i in range(5):
+			var c := Vector2(15 + i * 30, 14)
+			var pts := PackedVector2Array()
+			for k in range(10):
+				var r := 13.0 if k % 2 == 0 else 5.6
+				pts.append(c + Vector2.from_angle(-PI / 2 + k * PI / 5) * r)
+			draw_colored_polygon(pts, Color(1, 1, 1, 0.18))
+			var fill := value - i
+			if fill >= 1.0:
+				draw_colored_polygon(pts, Color("f2d675"))
+			elif fill >= 0.5:
+				# media estrella: puntas del lado izquierdo (indices 5..9 y 0)
+				var half := pts.slice(5)
+				half.append(pts[0])
+				draw_colored_polygon(half, Color("f2d675"))
