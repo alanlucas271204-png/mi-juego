@@ -182,14 +182,34 @@ func _build_model() -> void:
 		# WE3 models face +Z; rotate 180 deg so -Z is forward in Godot
 		_model_root.rotation.y = PI
 		add_child(_model_root)
-		_apply_sleeves(_model_root)
-		_apply_kit_material(_model_root)
+		if _is_messi():
+			_apply_messi_skin(_model_root)
+		else:
+			_apply_sleeves(_model_root)
+			_apply_kit_material(_model_root)
 		_anim_player = _find_anim_player(_model_root)
 		if _anim_player != null:
 			var lib := PlayerAnimCache.get_library()
 			if not _anim_player.has_animation_library("we3"):
 				_anim_player.add_animation_library("we3", lib)
 			_play_anim("idle")
+
+## Argentina (33), jugador 8 del plantel (el dorsal 10) usa el modelo 3D de Messi.
+func _is_messi() -> bool:
+	return team_id == 33 and roster_slot == 8
+
+## Oculta las piezas PS1 y pone la malla de Messi sobre el mismo movimiento.
+func _apply_messi_skin(root: Node3D) -> void:
+	var parts_root := root.find_child("PlayerRoot", true, false) as Node3D
+	for part in parts_root.get_children():
+		if part is MeshInstance3D:
+			(part as MeshInstance3D).mesh = null
+	var model := (load("res://assets/3d/players/messi/messi.glb") as PackedScene).instantiate()
+	parts_root.add_child(model)
+	var follower := preload("res://scripts/messi_skin.gd").new()
+	follower.parts_root = parts_root
+	follower.skeleton = model.find_children("*", "Skeleton3D", true, false)[0]
+	model.add_child(follower)
 
 ## Mangas: record_01 trae los brazos de manga corta. Para manga larga se usa la misma malla,
 ## pero la piel del brazo y antebrazo pasa a mostrar la tela de la manga del equipo (la mano queda igual).
