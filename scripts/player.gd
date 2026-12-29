@@ -182,11 +182,7 @@ func _build_model() -> void:
 		# WE3 models face +Z; rotate 180 deg so -Z is forward in Godot
 		_model_root.rotation.y = PI
 		add_child(_model_root)
-		if _is_messi():
-			_apply_messi_skin(_model_root)
-		else:
-			_apply_sleeves(_model_root)
-			_apply_kit_material(_model_root)
+		_apply_skin(_model_root)
 		_anim_player = _find_anim_player(_model_root)
 		if _anim_player != null:
 			var lib := PlayerAnimCache.get_library()
@@ -194,302 +190,92 @@ func _build_model() -> void:
 				_anim_player.add_animation_library("we3", lib)
 			_play_anim("idle")
 
-## Argentina (33), jugador 8 del plantel (el dorsal 10) usa el modelo 3D de Messi.
-func _is_messi() -> bool:
-	return team_id == 33 and roster_slot == 8
-
-## Oculta las piezas PS1 y pone la malla de Messi sobre el mismo movimiento.
-func _apply_messi_skin(root: Node3D) -> void:
+## Todos los jugadores usan la misma base 3D sobre el movimiento de las piezas PS1 (que quedan ocultas).
+func _apply_skin(root: Node3D) -> void:
 	var parts_root := root.find_child("PlayerRoot", true, false) as Node3D
 	for part in parts_root.get_children():
 		if part is MeshInstance3D:
 			(part as MeshInstance3D).mesh = null
 	var model := (load("res://assets/3d/players/messi/messi.glb") as PackedScene).instantiate()
 	parts_root.add_child(model)
-	var follower := preload("res://scripts/messi_skin.gd").new()
+	_dress(model)
+	var follower := preload("res://scripts/player_skin.gd").new()
 	follower.parts_root = parts_root
 	follower.skeleton = model.find_children("*", "Skeleton3D", true, false)[0]
 	model.add_child(follower)
 
-## Mangas: record_01 trae los brazos de manga corta. Para manga larga se usa la misma malla,
-## pero la piel del brazo y antebrazo pasa a mostrar la tela de la manga del equipo (la mano queda igual).
-## El portero usa siempre su manga larga original (record_20).
-static var _long_mesh_cache := {}
-
-func _apply_sleeves(root: Node) -> void:
+## Cambia la ropa (color del equipo y dorsal) y los brazos (sin tatuaje, manga larga si toca).
+func _dress(model: Node) -> void:
 	var is_gk := role == Role.GK
-	var chosen := GameData.home_long_sleeves if team_side == 0 else GameData.away_long_sleeves
-	var packed := load("res://assets/3d/players/record_%s.gltf" % ("20" if is_gk else "01")) as PackedScene
-	if packed == null:
-		return
-	var source := packed.instantiate()
-	for part: String in ["02_R_UpperArm", "03_R_Forearm", "04_L_UpperArm", "05_L_Forearm"]:
-		var dst := root.find_child(part, true, false) as MeshInstance3D
-		var src := source.find_child(part, true, false) as MeshInstance3D
-		if dst == null or src == null:
-			continue
-		if chosen and not is_gk:
-			if not _long_mesh_cache.has(part):
-				_long_mesh_cache[part] = _make_long_sleeve(src.mesh, part.ends_with("Forearm"))
-			dst.mesh = _long_mesh_cache[part]
-		else:
-			dst.mesh = src.mesh
-	source.free()
-
-## Copia una malla de brazo cambiando las UV (en pixeles del atlas de 256x256) de la piel a la manga.
-static func _make_long_sleeve(source: Mesh, forearm: bool) -> ArrayMesh:
-	var out := ArrayMesh.new()
-	for surface in range(source.get_surface_count()):
-		var arrays := source.surface_get_arrays(surface)
-		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
-		var index: PackedInt32Array = PackedInt32Array(range(verts.size()))
-		if arrays[Mesh.ARRAY_INDEX] != null and not (arrays[Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty():
-			index = arrays[Mesh.ARRAY_INDEX]
-		var new_verts := PackedVector3Array()
-		var new_uvs := PackedVector2Array()
-		for t in range(0, index.size(), 3):
-			var ids := [index[t], index[t + 1], index[t + 2]]
-			var lowest := minf(verts[ids[0]].y, minf(verts[ids[1]].y, verts[ids[2]].y))
-			var is_skin := maxf(uvs[ids[0]].y, maxf(uvs[ids[1]].y, uvs[ids[2]].y)) > 0.5
-			for i: int in ids:
-				var uv := uvs[i]
-				var v := uv.y * 256.0
-				if forearm:
-					# Por debajo de la muñeca (y < -0.093) es la mano: se deja como esta
-					if is_skin and lowest > -0.093:
-						v = clampf(98.0 + (v - 224.0) * 20.0 / 22.0, 100.0, 117.0)
-				elif is_skin:
-					v = clampf(104.0 + (v - 200.0) * 8.0 / 14.0, 104.0, 112.0)
-				elif v > 112.0:
-					v = 112.0  # sin puño a mitad del brazo
-				new_verts.append(verts[i])
-				new_uvs.append(Vector2(uv.x, v / 256.0))
-		var result := []
-		result.resize(Mesh.ARRAY_MAX)
-		result[Mesh.ARRAY_VERTEX] = new_verts
-		result[Mesh.ARRAY_TEX_UV] = new_uvs
-		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, result)
-	return out
-
-func _apply_kit_material(root: Node) -> void:
-	var kit_tex := GameData.get_team_kit_texture(team_id)
-	var extra_tex := GameData.get_team_extra_kit_texture(team_id)
-	var jersey_col := Color(0.95, 0.78, 0.12) if (role == Role.GK and team_side == 0) else (Color(0.18, 0.75, 0.42) if role == Role.GK else GameData.get_team_primary_color(team_id))
-	var skin_col := Color(0.88, 0.68, 0.54)
-	var boot_col := Color(0.10, 0.10, 0.12)
-
-	var skin_variants := [
-		"res://assets/textures/players/skin_black_hair.png",
-		"res://assets/textures/players/skin_brown_hair.png",
-		"res://assets/textures/players/skin_blonde_hair.png",
-	]
-	var skin_path: String = skin_variants[(team_id * 7 + _look_index()) % 3]
-	var skin_tex: Texture2D = load(skin_path) as Texture2D if ResourceLoader.exists(skin_path) else null
-
-	# Authentic WE3 256x256 unified atlas:
-	#   Top-Left  (0, 0)   = tpage 512 (tex_XX_<Team>.png: jersey, shorts, socks, #2)
-	#   Top-Right (128, 0) = tpage 576 (tex_XX_blk01_128x128.png: real back numbers 3..22 + GK kit)
-	#   Bot-Left  (0, 128) = tpage 384 (skin_*.png: face, hair, neck, arms, knees)
-	var atlas_tex := _build_player_atlas_texture(kit_tex, extra_tex, skin_tex, jersey_col, skin_col)
-	var atlas_img := atlas_tex.get_image()
-	_stamp_back_number(atlas_img, root, shirt_number)
-	atlas_tex.update(atlas_img)
-	var mat_atlas := StandardMaterial3D.new()
-	mat_atlas.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat_atlas.albedo_texture = atlas_tex
-	mat_atlas.albedo_color = Color.WHITE
-	mat_atlas.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	mat_atlas.cull_mode = BaseMaterial3D.CULL_DISABLED
-
-	var mat_boots := StandardMaterial3D.new()
-	mat_boots.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	if ResourceLoader.exists("res://assets/3d/players/boots_tex.png"):
-		mat_boots.albedo_texture = load("res://assets/3d/players/boots_tex.png") as Texture2D
-		mat_boots.albedo_color = Color.WHITE
-		mat_boots.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	else:
-		mat_boots.albedo_color = boot_col
-	mat_boots.cull_mode = BaseMaterial3D.CULL_DISABLED
-
-	_attach_boots(root, mat_boots)
-	_apply_part_mats_recursive(root, mat_atlas, mat_atlas, mat_atlas, mat_atlas, mat_atlas, mat_boots)
-
-func _build_player_atlas_texture(kit_tex: Texture2D, extra_tex: Texture2D, skin_tex: Texture2D, fallback_kit: Color, fallback_skin: Color) -> ImageTexture:
-	var atlas := Image.create(256, 256, false, Image.FORMAT_RGBA8)
-	atlas.fill_rect(Rect2i(0, 0, 256, 128), fallback_kit)
-	atlas.fill_rect(Rect2i(0, 128, 256, 128), fallback_skin)
-	# For GK (rec 0), top-left uses extra_tex (GK green/alt kit); for outfielders, top-left = kit_tex, top-right = extra_tex (real back numbers 3..22!)
-	var tl_tex := kit_tex
-	if tl_tex != null:
-		var ki := tl_tex.get_image()
-		if ki != null:
-			ki.convert(Image.FORMAT_RGBA8)
-			if role == Role.GK:
-				_tint_keeper_kit(ki)
-			atlas.blit_rect(ki, Rect2i(0, 0, mini(128, ki.get_width()), mini(128, ki.get_height())), Vector2i(0, 0))
-	if extra_tex != null:
-		var ei := extra_tex.get_image()
-		if ei != null:
-			ei.convert(Image.FORMAT_RGBA8)
-			atlas.blit_rect(ei, Rect2i(0, 0, mini(128, ei.get_width()), mini(128, ei.get_height())), Vector2i(128, 0))
-	if skin_tex != null:
-		var si := skin_tex.get_image()
-		if si != null:
-			si.convert(Image.FORMAT_RGBA8)
-			atlas.blit_rect(si, Rect2i(0, 0, mini(128, si.get_width()), mini(128, si.get_height())), Vector2i(0, 128))
-			atlas.blit_rect(si, Rect2i(0, 0, mini(128, si.get_width()), mini(128, si.get_height())), Vector2i(128, 128))
-	return ImageTexture.create_from_image(atlas)
-
-## El arquero usa la misma plantilla del equipo, tenida de un solo color para distinguirlo.
-func _tint_keeper_kit(img: Image) -> void:
-	var base := Color(0.55, 0.58, 0.62) if team_side == 0 else Color(0.16, 0.62, 0.36)
-	for y in img.get_height():
-		for x in img.get_width():
-			var c := img.get_pixel(x, y)
-			var k := 0.35 + c.get_luminance() * 0.75
-			img.set_pixel(x, y, Color(base.r * k, base.g * k, base.b * k, c.a))
-
-## Pinta el dorsal real donde el modelo mapea la espalda (cada record usa su propia zona del atlas).
-func _stamp_back_number(atlas: Image, root: Node, num: int) -> void:
-	var torso := root.find_child("01_Torso", true, false)
-	if torso == null or num <= 0:
-		return
-	var mi: MeshInstance3D = torso if torso is MeshInstance3D else torso.find_children("*", "MeshInstance3D", true, false)[0]
-	var tris: Array = []
-	var box := Rect2()
-	for surf in mi.mesh.get_surface_count():
-		var arr := mi.mesh.surface_get_arrays(surf)
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var uv: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
-		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array(range(v.size()))
-		for t in range(0, idx.size(), 3):
-			var a := idx[t]
-			var b := idx[t + 1]
-			var c := idx[t + 2]
-			if (v[a].z + v[b].z + v[c].z) / 3.0 > -0.09 or uv[a].y > 0.5:
+	var shirt := GameData.get_team_primary_color(team_id)
+	var shorts := GameData.get_team_secondary_color(team_id)
+	if is_gk:
+		shirt = Color(0.95, 0.78, 0.12) if team_side == 0 else Color(0.18, 0.75, 0.42)
+		shorts = shirt.darkened(0.5)
+	var long_sleeves := is_gk or (GameData.home_long_sleeves if team_side == 0 else GameData.away_long_sleeves)
+	for mi: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+		for s in mi.mesh.get_surface_count():
+			var mat := mi.mesh.surface_get_material(s) as BaseMaterial3D
+			if mat == null:
 				continue
-			var pos := [Vector2(v[a].x, v[a].y), Vector2(v[b].x, v[b].y), Vector2(v[c].x, v[c].y)]
-			if box.size == Vector2.ZERO:
-				box = Rect2(pos[0], Vector2(0.0001, 0.0001))
-			for p in pos:
-				box = box.expand(p)
-			tris.append({"p": pos, "uv": [uv[a] * 256.0, uv[b] * 256.0, uv[c] * 256.0]})
-	if tris.is_empty():
-		return
-	# Cada mitad de la espalda tiene su celda: se guarda su borde superior (fondo limpio)
-	var top := {}
-	for tr in tris:
-		var side: bool = tr.p[0].x + tr.p[1].x + tr.p[2].x > 0.0
-		for q in tr.uv:
-			top[side] = minf(top.get(side, 255.0), q.y)
-	const DIGITS := ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",
-		"111100111001111", "111100111101111", "111001001010010", "111101111101111", "111101111001111"]
-	var text := str(clampi(num, 1, 99))
-	var cols := text.length() * 4 - 1
-	var src := atlas.duplicate() as Image
-	var first_side: bool = tris[0].p[0].x + tris[0].p[1].x + tris[0].p[2].x > 0.0
-	var sample := src.get_pixel(clampi(int(tris[0].uv[0].x), 1, 254), int(top[first_side]) + 1)
-	var ink := Color(0.04, 0.05, 0.12) if sample.get_luminance() > 0.45 else Color.WHITE
-	for tr in tris:
-		var side: bool = tr.p[0].x + tr.p[1].x + tr.p[2].x > 0.0
-		var u0: Vector2 = tr.uv[0]
-		var e1: Vector2 = tr.uv[1] - u0
-		var e2: Vector2 = tr.uv[2] - u0
-		var det := e1.cross(e2)
-		if absf(det) < 0.01:
-			continue
-		var lo: Vector2 = u0.min(tr.uv[1]).min(tr.uv[2])
-		var hi: Vector2 = u0.max(tr.uv[1]).max(tr.uv[2])
-		for y in range(int(lo.y), mini(256, int(ceil(hi.y)))):
-			for x in range(int(lo.x), mini(256, int(ceil(hi.x)))):
-				var d := Vector2(x + 0.5, y + 0.5) - u0
-				var s1 := d.cross(e2) / det
-				var s2 := e1.cross(d) / det
-				if s1 < -0.08 or s2 < -0.08 or s1 + s2 > 1.08:
+			if mat.resource_name.ends_with("jersey"):
+				mi.set_surface_override_material(s, _kit_material(mat, shirt, shorts, shirt_number))
+			elif mat.resource_name.ends_with("arm"):
+				mi.set_surface_override_material(s, _arm_material(mat, shirt, long_sleeves))
+
+static var _mat_cache := {}
+
+static func _with_texture(base: BaseMaterial3D, img: Image) -> BaseMaterial3D:
+	img.generate_mipmaps()
+	var mat := base.duplicate() as BaseMaterial3D
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.albedo_color = Color.WHITE
+	return mat
+
+## Camiseta lisa de 1024x1024 con el mismo mapa UV de la base: el dorsal va en la espalda.
+static func _kit_material(base: BaseMaterial3D, shirt: Color, shorts: Color, num: int) -> Material:
+	var key := "kit %s %s %d" % [shirt.to_html(), shorts.to_html(), num]
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var img := Image.create(1024, 1024, false, Image.FORMAT_RGBA8)
+	img.fill(shirt)
+	img.fill_rect(Rect2i(0, 578, 328, 446), shorts)  # pantalon
+	img.fill_rect(Rect2i(696, 578, 328, 446), shorts)
+	img.fill_rect(Rect2i(330, 933, 364, 52), shorts)  # cuello
+	img.fill_rect(Rect2i(0, 550, 190, 28), shorts)  # puños
+	img.fill_rect(Rect2i(834, 550, 190, 28), shorts)
+	if num > 0:
+		const DIGITS := ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",
+			"111100111001111", "111100111101111", "111001001010010", "111101111101111", "111101111001111"]
+		const PX := 34
+		var text := str(clampi(num, 1, 99))
+		var cols := text.length() * 4 - 1
+		var ink := Color(0.04, 0.05, 0.12) if shirt.get_luminance() > 0.5 else Color.WHITE
+		for d in text.length():
+			for c in 15:
+				if DIGITS[int(text[d])][c] != "1":
 					continue
-				var p: Vector2 = tr.p[0] + (tr.p[1] - tr.p[0]) * s1 + (tr.p[2] - tr.p[0]) * s2
-				# Vista desde atras: la derecha de la imagen es -X
-				var nx := (box.end.x - p.x) / box.size.x
-				var ny := (box.end.y - p.y) / box.size.y
-				var gx := int(floor((nx - 0.5) / (0.8 / 7.0) + cols * 0.5))
-				var gy := int(floor((ny - 0.2) / 0.12))
-				var col := src.get_pixel(x, int(top[side]) + 1)
-				if gx >= 0 and gx < cols and gy >= 0 and gy < 5 and gx % 4 != 3:
-					if DIGITS[int(text[gx / 4])][gy * 3 + gx % 4] == "1":
-						col = ink
-				atlas.set_pixel(x, y, col)
+				# En la textura la espalda esta de cabeza, por eso se gira 180 grados
+				var x := (d * 4 + c % 3) * PX
+				var y := (c / 3) * PX
+				img.fill_rect(Rect2i(512 + cols * PX / 2 - x - PX, 240 + 5 * PX / 2 - y - PX, PX, PX), ink)
+	_mat_cache[key] = _with_texture(base, img)
+	return _mat_cache[key]
 
-func _pick_hair_color(tid: int, slot: int) -> Color:
-	const HAIR_PALETTE := [
-		Color(0.08, 0.07, 0.06), # Black
-		Color(0.22, 0.14, 0.08), # Dark Brown
-		Color(0.38, 0.24, 0.12), # Chestnut
-		Color(0.75, 0.60, 0.28), # Blonde
-		Color(0.12, 0.10, 0.09), # Charcoal
-	]
-	return HAIR_PALETTE[(tid * 7 + slot * 3) % HAIR_PALETTE.size()]
-
-func _create_head_hair_material(skin_col: Color, hair_col: Color) -> ShaderMaterial:
-	var sh := Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled;
-uniform vec4 skin_color : source_color;
-uniform vec4 hair_color : source_color;
-varying vec3 local_pos;
-void vertex() {
-	local_pos = VERTEX;
-}
-void fragment() {
-	// Top and back of 00_Head mesh are hair; front face is skin
-	bool is_hair = (local_pos.y > 0.082) || (local_pos.z < -0.022 && local_pos.y > 0.005);
-	ALBEDO = is_hair ? hair_color.rgb : skin_color.rgb;
-	ROUGHNESS = is_hair ? 0.85 : 0.68;
-}
-"""
-	var sm := ShaderMaterial.new()
-	sm.shader = sh
-	sm.set_shader_parameter("skin_color", skin_col)
-	sm.set_shader_parameter("hair_color", hair_col)
-	return sm
-
-func _attach_boots(root: Node, mat_boots: Material) -> void:
-	var boot_r_mesh: Variant = load("res://assets/3d/players/tmd_60_off_0E328_v8_p5.obj")
-	var boot_l_mesh: Variant = load("res://assets/3d/players/tmd_61_off_0E45C_v8_p5.obj")
-	var r_foot := root.find_child("08_R_Foot", true, false)
-	if r_foot != null and boot_r_mesh is Mesh:
-		var mi_r := MeshInstance3D.new()
-		mi_r.name = "BootMesh_R"
-		mi_r.mesh = boot_r_mesh
-		mi_r.material_override = mat_boots
-		r_foot.add_child(mi_r)
-	var l_foot := root.find_child("11_L_Foot", true, false)
-	if l_foot != null and boot_l_mesh is Mesh:
-		var mi_l := MeshInstance3D.new()
-		mi_l.name = "BootMesh_L"
-		mi_l.mesh = boot_l_mesh
-		mi_l.material_override = mat_boots
-		l_foot.add_child(mi_l)
-
-func _apply_part_mats_recursive(n: Node, mat_jersey: Material, mat_shorts: Material, mat_socks: Material, mat_skin: Material, mat_head: Material, mat_boots: Material) -> void:
-	if n is MeshInstance3D:
-		var mi := n as MeshInstance3D
-		var bname := mi.name
-		if bname.begins_with("00_"):
-			mi.material_override = mat_head
-		elif bname.begins_with("03_") or bname.begins_with("05_"):
-			mi.material_override = mat_skin
-		elif bname.begins_with("06_") or bname.begins_with("09_"):
-			mi.material_override = mat_shorts
-		elif bname.begins_with("07_") or bname.begins_with("10_"):
-			mi.material_override = mat_socks
-		elif bname.begins_with("08_") or bname.begins_with("11_"):
-			mi.material_override = mat_boots
-		else:
-			mi.material_override = mat_jersey
-	for c in n.get_children():
-		_apply_part_mats_recursive(c, mat_jersey, mat_shorts, mat_socks, mat_skin, mat_head, mat_boots)
+static func _arm_material(base: BaseMaterial3D, shirt: Color, long_sleeves: bool) -> Material:
+	var key := "arm " + (shirt.to_html() if long_sleeves else "corta")
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var img := (load("res://assets/3d/players/messi/arm_limpio.png") as Texture2D).get_image()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	img.clear_mipmaps()
+	if long_sleeves:
+		# La mitad de arriba es el antebrazo; las manos (abajo) quedan igual
+		img.fill_rect(Rect2i(0, 0, img.get_width(), img.get_height() * 332 / 512), shirt)
+	_mat_cache[key] = _with_texture(base, img)
+	return _mat_cache[key]
 
 func _build_indicators() -> void:
 	# Authentic WE3 ground shadow: Day = 1 quad at 315 deg (func_8001A544); Night = 4 floodlight quads at 45/135/225/315 deg (func_8001A968)
