@@ -2,6 +2,8 @@ class_name Ball
 extends Node3D
 ## Arcade-simulation soccer ball with gravity, bounce, spin, goalpost collision, and dribble lock.
 
+const MatchRules := preload("res://scripts/match_rules.gd")
+
 signal goal_detected(scoring_team: int)
 signal out_of_bounds_detected(event_type: String, restart_pos: Vector3, restart_team: int)
 
@@ -107,8 +109,11 @@ func set_owner_player(p: Node3D, team_idx: int) -> void:
 	flight_frames = 0
 	state = BallState.ATTACHED
 	offside_target = null
+	if MatchRules.current != null and p is Player:
+		MatchRules.current.on_gain(p)
 
 func kick(kick_vel: Vector3, kicker: Node3D, team_idx: int, spin_y: float = 0.0, p_flight_type: int = 0) -> void:
+	var deliberate := owner_player == kicker
 	owner_player = null
 	last_touch_player = kicker
 	last_touch_team = team_idx
@@ -126,6 +131,8 @@ func kick(kick_vel: Vector3, kicker: Node3D, team_idx: int, spin_y: float = 0.0,
 	pickup_cooldown = 0.16
 	offside_target = null
 	SoundFX.play_sfx("kick")
+	if MatchRules.current != null and kicker is Player:
+		MatchRules.current.on_kick(kicker, deliberate)
 
 func predict_landing_point(max_steps: int = 45) -> Vector3:
 	# Mirrors WE3 func_8004B2E0: simulate forward (30 Hz frames) to find ball intercept/landing point
@@ -218,6 +225,9 @@ func _physics_process(delta: float) -> void:
 		var lead_dist := lerpf(0.36, 0.62, clampf(p_speed / 7.8, 0.0, 1.0))
 		var target_pos := owner_player.global_position + fwd * lead_dist
 		target_pos.y = BALL_RADIUS
+		var hands := MatchRules.hand_height(owner_player)
+		if hands > 0.0:
+			target_pos.y = hands
 		var rel := global_position - owner_player.global_position
 		rel.y = 0.0
 		var behind_or_far := fwd.dot(rel) < 0.0 or rel.distance_squared_to(fwd * lead_dist) > 0.147

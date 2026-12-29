@@ -175,6 +175,9 @@ var _injury_stall_timer: float = 0.0
 var _crowd_excited: bool = false
 var _replay_buffer: Array[Dictionary] = []
 var _is_replaying: bool = false
+var _auto_switch_timer: float = 0.0
+var rules: Node = null
+const MatchRules := preload("res://scripts/match_rules.gd")
 var _replay_cursor: float = 0.0
 
 # PK Shootout state (func_800820A0)
@@ -191,6 +194,7 @@ var _pk_gk: Player = null
 
 func _ready() -> void:
 	MatchState.reset_match()
+	Player.FifaControls.ensure_actions()
 
 	pitch = PitchBuilder.new()
 	add_child(pitch)
@@ -203,6 +207,9 @@ func _ready() -> void:
 	cam = BroadcastCamera.new()
 	cam.target_ball = ball
 	add_child(cam)
+
+	rules = MatchRules.new(self)
+	add_child(rules)
 
 	_spawn_teams()
 	_spawn_referees()
@@ -288,15 +295,18 @@ func _spawn_team_side(side: int, tid: int, is_human_team: bool, slot_num: int = 
 		p.is_human = is_human_team
 		p.human_slot = slot_num
 		p.position = anchor
+		p.pass_played.connect(_on_pass_played)
 		add_child(p)
 		players.append(p)
 
 func _setup_kickoff(kicking_team: int) -> void:
+	rules.reset()
 	ball.reset_to_center()
 	for p in players:
 		p.vel = Vector3.ZERO
 		p.action_lock_timer = 0.0
 		p.tackle_timer = 0.0
+		p.fifa.reset()
 		# Keep players on their own half for kickoff
 		var ax := p.home_anchor.x
 		if p.team_side == 0 and ax > -1.0:
@@ -306,13 +316,21 @@ func _setup_kickoff(kicking_team: int) -> void:
 		p.global_position = Vector3(ax, 0.0, p.home_anchor.z)
 		p.rotation.y = -PI * 0.5 if p.team_side == 0 else PI * 0.5
 
-	# Place striker of kicking team near center spot
+	# El delantero tiene el balon en el punto central hasta que saque
+	var starter: Player = null
 	for p in players:
-		if p.team_side == kicking_team and p.slot_index == 10:
-			p.global_position = Vector3(-0.65 if kicking_team == 0 else 0.65, 0.0, 0.0)
-			if p.is_human:
-				_select_controlled_player(p)
-			break
+		if p.team_side == kicking_team and not p.is_sent_off and p.role != Player.Role.GK:
+			if starter == null or p.slot_index > starter.slot_index:
+				starter = p
+	if starter != null:
+		starter.global_position = Vector3(-0.45 if kicking_team == 0 else 0.45, 0.0, 0.0)
+		ball.set_owner_player(starter, kicking_team)
+		if starter.is_human:
+			if starter.human_slot == 2:
+				_select_controlled_player_p2(starter)
+			else:
+				_select_controlled_player(starter)
+		rules.begin_restart("kickoff", starter, Vector3.ZERO)
 
 	MatchState.set_phase(MatchState.Phase.KICKOFF)
 	_phase_timer = 1.2
@@ -400,7 +418,7 @@ func _process(delta: float) -> void:
 			if wp != null and is_instance_valid(wp):
 				wp.trigger_wall_jump()
 		_fk_wall_players.clear()
-	if ball.owner_player != null:
+	if ball.owner_player != null and not MatchRules.is_dead_ball():
 		MatchState.possession_time[ball.owner_player.team_side] += delta
 
 	# Record 300-frame (5s) ring buffer for Goal Instant Replay
@@ -424,11 +442,12 @@ func _process(delta: float) -> void:
 		_crowd_excited = false
 
 	_update_human_switching()
+	_update_auto_switch(delta)
 
 	# WE3 smart end-of-half / injury-time whistle (func_80076E7C.c):
 	# Blow immediately in midfield (|x| < 22m), but allow attacking plays in final third until stalled > 2.2s
 	var half_dur := GameData.half_duration_seconds * (0.3333 if MatchState.current_half >= 3 else 1.0)
-	if GameData.game_mode != "training" and MatchState.match_elapsed_real >= half_dur:
+	if GameData.game_mode != "training" and MatchState.match_elapsed_real >= half_dur and not MatchRules.is_dead_ball():
 		var should_whistle := false
 		if bx_abs < 22.0:
 			should_whistle = true
@@ -482,6 +501,12 @@ func _process(delta: float) -> void:
 func _update_human_switching() -> void:
 	if GameData.is_ai_vs_ai:
 		return
+	# Si expulsan al jugador controlado, pasa a otro
+	if controlled_player != null and controlled_player.is_sent_off:
+		_switch_to_best(1)
+	if controlled_player_p2 != null and controlled_player_p2.is_sent_off:
+		_switch_to_best(2)
+
 	# Auto-switch if a human teammate gains possession (P1 or P2)
 	if ball.owner_player != null and ball.owner_player.is_human:
 		if ball.owner_player.human_slot == 1 and ball.owner_player != controlled_player:
@@ -489,19 +514,54 @@ func _update_human_switching() -> void:
 		elif ball.owner_player.human_slot == 2 and ball.owner_player != controlled_player_p2:
 			_select_controlled_player_p2(ball.owner_player)
 
-	# Manual switch when defending / chasing loose ball (P1)
-	if Input.is_action_just_pressed("pass_short"):
+	# Cambio manual (Q / LB) cuando no se tiene el balon
+	if Input.is_action_just_pressed("switch_player"):
 		if controlled_player == null or not controlled_player.has_ball():
-			var next_p := _get_closest_human_outfielder(ball.global_position, controlled_player, 1)
-			if next_p != null:
-				_select_controlled_player(next_p)
-
-	# Manual switch when defending / chasing loose ball (P2)
-	if GameData.is_two_player and Input.is_action_just_pressed("p2_pass_short"):
+			_switch_to_best(1)
+	if GameData.is_two_player and Input.is_action_just_pressed("p2_switch_player"):
 		if controlled_player_p2 == null or not controlled_player_p2.has_ball():
-			var next_p2 := _get_closest_human_outfielder(ball.global_position, controlled_player_p2, 2)
-			if next_p2 != null:
-				_select_controlled_player_p2(next_p2)
+			_switch_to_best(2)
+
+func _switch_to_best(slot_num: int) -> void:
+	var current := controlled_player if slot_num == 1 else controlled_player_p2
+	var spot := ball.global_position if ball.owner_player != null else ball.predict_landing_point(20)
+	var next_p := _get_closest_human_outfielder(spot, current, slot_num)
+	if next_p == null:
+		return
+	if slot_num == 1:
+		_select_controlled_player(next_p)
+	else:
+		_select_controlled_player_p2(next_p)
+
+## Al pasar, el control salta al receptor
+func _on_pass_played(passer: Player, target: Player) -> void:
+	if not passer.is_human or not passer.is_controlled or not target.is_human or target.role == Player.Role.GK:
+		return
+	if passer.human_slot == 2:
+		_select_controlled_player_p2(target)
+	else:
+		_select_controlled_player(target)
+
+## Cambio automatico cuando el rival juega un pase largo lejos del jugador controlado
+func _update_auto_switch(delta: float) -> void:
+	if GameData.is_ai_vs_ai or ball.owner_player != null:
+		_auto_switch_timer = 0.0
+		return
+	var before := _auto_switch_timer
+	_auto_switch_timer += delta
+	if before >= 0.3 or _auto_switch_timer < 0.3:
+		return
+	var spot := ball.predict_landing_point(30)
+	for slot_num in [1, 2]:
+		var current := controlled_player if slot_num == 1 else controlled_player_p2
+		if current == null or ball.last_touch_team == current.team_side:
+			continue
+		var best := _get_closest_human_outfielder(spot, null, slot_num)
+		if best != null and best != current and current.global_position.distance_to(spot) - best.global_position.distance_to(spot) > 8.0:
+			if slot_num == 1:
+				_select_controlled_player(best)
+			else:
+				_select_controlled_player_p2(best)
 
 func _select_controlled_player(p: Player) -> void:
 	if controlled_player != null and is_instance_valid(controlled_player):
@@ -559,6 +619,9 @@ func _on_goal_detected(scoring_team: int) -> void:
 		return
 	if MatchState.phase != MatchState.Phase.OPEN_PLAY:
 		return
+	if rules.disallow_goal(scoring_team):
+		rules.restart_after_disallowed(scoring_team)
+		return
 	var scorer := MatchState.last_touch_player_name
 	if scorer == "":
 		scorer = GameData.get_team_abbr(GameData.home_team_id if scoring_team == 0 else GameData.away_team_id)
@@ -610,7 +673,7 @@ func _on_out_of_bounds(event_type: String, restart_pos: Vector3, restart_team: i
 	if MatchState.phase != MatchState.Phase.OPEN_PLAY:
 		return
 	_pending_restart_type = event_type
-	if _main_ref != null and event_type in ["foul", "penalty", "offside"]:
+	if _main_ref != null and event_type in ["foul", "penalty", "offside", "indirect"]:
 		_main_ref.trigger_signal("celebrate", 1.1)
 	if not _linesmen.is_empty() and event_type in ["offside", "throw_in"]:
 		var lm_idx := 0 if restart_pos.z < 0.0 else 1
@@ -628,7 +691,7 @@ func _on_out_of_bounds(event_type: String, restart_pos: Vector3, restart_team: i
 	_pending_restart_team = restart_team
 	_phase_timer = 1.1
 	SoundFX.play_sfx("whistle")
-	SoundFX.play_commentary(event_type)
+	SoundFX.play_commentary("foul" if event_type == "indirect" else event_type)
 	match event_type:
 		"throw_in":
 			MatchState.set_phase(MatchState.Phase.OUT_THROW_IN)
@@ -648,8 +711,13 @@ func _on_out_of_bounds(event_type: String, restart_pos: Vector3, restart_team: i
 		"offside":
 			MatchState.set_phase(MatchState.Phase.OUT_FREE_KICK)
 			hud.show_banner("¡FUERA DE JUEGO!", 1.3)
+		"indirect":
+			MatchState.set_phase(MatchState.Phase.OUT_FREE_KICK)
+			hud.show_banner("DOBLE TOQUE - TIRO LIBRE INDIRECTO", 1.4)
 
 func _execute_set_piece_restart() -> void:
+	for pl in players:
+		pl.fifa.reset()
 	ball.place_at(_pending_restart_pos)
 	ball.is_active_play = true
 	var is_penalty := (_pending_restart_type == "penalty")
@@ -737,35 +805,11 @@ func _execute_set_piece_restart() -> void:
 		ball.set_owner_player(taker, _pending_restart_team)
 		if MatchState.phase == MatchState.Phase.OUT_THROW_IN:
 			taker._play_anim("throw_in", 0.05)
-			taker.action_lock_timer = 0.45
-			if not taker.is_human:
-				var mate := taker._find_best_open_teammate(1.0 if _pending_restart_team == 0 else -1.0)
-				if mate != null:
-					taker._kick_pass_to_target(mate, false, false)
-				else:
-					var inward_z := -signf(_pending_restart_pos.z)
-					taker._perform_pass(Vector3(0.0, 0.0, inward_z).normalized(), false, false)
-		elif MatchState.phase == MatchState.Phase.OUT_GOAL_KICK and not taker.is_human:
-			# func_80083F68: AI goalkeeper launches goal kick upfield toward midfield/flank
-			var up_dir := Vector3(signf(atk_goal_x), 0.0, randf_range(-0.35, 0.35)).normalized()
-			taker._perform_pass(up_dir, false, true)
-		elif MatchState.phase == MatchState.Phase.OUT_CORNER and not taker.is_human:
-			var box_target := Vector3(atk_goal_x - signf(atk_goal_x) * 10.0, 0.0, 0.0)
-			taker._perform_pass((box_target - taker.global_position).normalized(), false, true)
-		elif is_penalty and not taker.is_human:
-			var pen_aim := Vector3(atk_goal_x, 0.0, randf_range(-2.6, 2.6))
-			taker._perform_shoot((pen_aim - taker.global_position).normalized(), 0.85, true)
-		elif MatchState.phase == MatchState.Phase.OUT_FREE_KICK and not taker.is_human:
-			var dist_goal := taker.global_position.distance_to(Vector3(atk_goal_x, 0.0, 0.0))
-			if dist_goal < 28.0 and _pending_restart_type == "foul":
-				var fk_aim := Vector3(atk_goal_x, 0.0, randf_range(-2.4, 2.4))
-				taker._perform_shoot((fk_aim - taker.global_position).normalized(), 0.78, true)
-			else:
-				var mate := taker._find_best_open_teammate(signf(atk_goal_x))
-				if mate != null:
-					taker._kick_pass_to_target(mate, false, false)
-				else:
-					taker._perform_pass(Vector3(signf(atk_goal_x), 0.0, 0.0), false, false)
+		var type := _pending_restart_type
+		if type == "":
+			type = "foul"
+		MatchState.set_phase(MatchState.Phase.OPEN_PLAY)
+		rules.begin_restart(type, taker, _pending_restart_pos)
 		if taker.is_human:
 			if taker.human_slot == 2:
 				_select_controlled_player_p2(taker)
@@ -801,7 +845,7 @@ func _start_second_half() -> void:
 
 func _on_substitution_requested(starter_slot: int, bench_idx: int) -> void:
 	var side := _sub_side()
-	if MatchState.subs_used[side] >= 3:
+	if MatchState.subs_used[side] >= 5:
 		return
 	var tid := GameData.home_team_id if side == 0 else GameData.away_team_id
 	var roster: Array = GameData.get_team(tid).get("players", [])
@@ -825,7 +869,7 @@ func _on_substitution_requested(starter_slot: int, bench_idx: int) -> void:
 	target_p.stamina = 100.0
 	target_p.yellow_cards = 0
 	MatchState.subs_used[side] += 1
-	MatchState.log_event("SUB (%d/3): OUT %s -> IN %s" % [MatchState.subs_used[side], old_name, target_p.player_name])
+	MatchState.log_event("SUB (%d/5): OUT %s -> IN %s" % [MatchState.subs_used[side], old_name, target_p.player_name])
 
 ## El que juega contra la CPU cambia a su equipo; con dos jugadores, el local.
 func _sub_side() -> int:
@@ -843,6 +887,8 @@ func _go_main_menu() -> void:
 # === PK SHOOTOUT MODE (func_800820A0) ===
 func _start_pk_shootout() -> void:
 	_pk_active = true
+	if rules != null:
+		rules.reset()
 	_pk_kick_index = 0
 	_pk_kicker_order_idx = [0, 0]
 	_pk_results = [[], []]

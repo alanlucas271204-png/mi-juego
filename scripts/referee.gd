@@ -16,6 +16,33 @@ func trigger_signal(anim_key: String = "celebrate", dur: float = 1.1) -> void:
 	_signal_anim = anim_key
 	_signal_timer = dur
 
+var _spot_target: Vector3 = Vector3.ZERO
+var _spot_timer: float = 0.0
+var _card: MeshInstance3D = null
+var _card_timer: float = 0.0
+
+## Corre hasta el lugar de la falta
+func go_to(pos: Vector3, dur: float) -> void:
+	_spot_target = pos + Vector3(-1.6 if pos.x > 0.0 else 1.6, 0.0, 1.2 if pos.z < 0.0 else -1.2)
+	_spot_timer = dur
+
+func show_card(color: Color) -> void:
+	if _card == null:
+		_card = MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.36, 0.52)
+		_card.mesh = quad
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_card.material_override = mat
+		_card.position = Vector3(0.0, 2.5, 0.0)
+		add_child(_card)
+	(_card.material_override as StandardMaterial3D).albedo_color = color
+	_card.visible = true
+	_card_timer = 2.2
+
 func setup(p_ball: Ball, p_is_linesman: bool = false, p_touchline_z: float = 34.8) -> void:
 	_ball = p_ball
 	is_linesman = p_is_linesman
@@ -132,6 +159,20 @@ func _apply_rec(n: Node, mat_shirt: Material, mat_shorts: Material, mat_socks: M
 func _physics_process(delta: float) -> void:
 	if _ball == null or MatchState.phase in [MatchState.Phase.PAUSED, MatchState.Phase.HALFTIME, MatchState.Phase.FULLTIME]:
 		return
+	if _card_timer > 0.0:
+		_card_timer -= delta
+		if _card_timer <= 0.0:
+			_card.visible = false
+	if _spot_timer > 0.0:
+		_spot_timer -= delta
+		var to_s := _spot_target - global_position
+		to_s.y = 0.0
+		if to_s.length() > 0.6:
+			var d := to_s.normalized()
+			global_position += d * minf(9.0 * delta, to_s.length())
+			rotation.y = atan2(-d.x, -d.z)
+			_play_anim("run", 0.1)
+			return
 	if _signal_timer > 0.0:
 		_signal_timer -= delta
 		vel = Vector3.ZERO

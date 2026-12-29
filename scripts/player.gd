@@ -4,6 +4,10 @@ extends Node3D
 
 enum Role { GK, DF, MF, FW }
 
+signal pass_played(passer: Player, target: Player)
+const FifaControls := preload("res://scripts/fifa_controls.gd")
+const MatchRules := preload("res://scripts/match_rules.gd")
+
 const WALK_SPEED := 5.76     # 48 units: WE3 run cap (func_80048AD8)
 const SPRINT_SPEED := 7.44    # 62 units = 0x35 + SPEED_TABLE[7] (func_80023078)
 const DRIBBLE_SPEED := 5.28   # 44 units
@@ -73,6 +77,7 @@ var _shadow_mesh: MeshInstance3D = null
 var _name_label: Label3D = null
 var _ball: Ball = null
 var _all_players: Array[Player] = []
+var fifa: FifaControls = null
 
 func setup(p_team_side: int, p_team_id: int, p_slot: int, p_name: String, p_role: Role, p_anchor: Vector3, p_ball: Ball, p_all_players: Array[Player]) -> void:
 	team_side = p_team_side
@@ -83,6 +88,7 @@ func setup(p_team_side: int, p_team_id: int, p_slot: int, p_name: String, p_role
 	home_anchor = p_anchor
 	_ball = p_ball
 	_all_players = p_all_players
+	fifa = FifaControls.new(self)
 
 ## Applies the authentic stat record. Mapping follows the real C data flow:
 ##  speed (w0 nibble 5) -> max run speed, acceleration (w1 nibble 0) -> acceleration divisor,
@@ -529,6 +535,7 @@ func _physics_process(delta: float) -> void:
 		action_lock_timer = maxf(0.0, action_lock_timer - delta)
 	if _tackle_cd > 0.0:
 		_tackle_cd = maxf(0.0, _tackle_cd - delta)
+	fifa.tick_timers(delta)
 	if _one_touch_timer > 0.0:
 		_one_touch_timer = maxf(0.0, _one_touch_timer - delta)
 		if _one_touch_timer <= 0.0:
@@ -558,6 +565,14 @@ func _physics_process(delta: float) -> void:
 			else:
 				MatchState.passes_completed[team_side] += 1
 
+	if MatchRules.is_frozen(self):
+		vel = Vector3.ZERO
+		if _pending_kick_timer <= 0.0 and action_lock_timer <= 0.0 and not MatchRules.is_taker(self):
+			_play_anim("idle")
+			if _ball != null:
+				_face_direction(_ball.global_position - global_position, delta)
+		return
+
 	if tackle_timer > 0.0:
 		tackle_timer = maxf(0.0, tackle_timer - delta)
 		# WE3 func_80040324.c: full slide first half, 20% grass friction decay second half
@@ -566,6 +581,8 @@ func _physics_process(delta: float) -> void:
 		else:
 			vel *= pow(0.8, delta * 30.0)
 		_move_and_clamp(delta)
+		if tackle_timer <= 0.16 + 0.12 and MatchRules.current != null and MatchRules.current.check_slide_contact(self):
+			return
 		_try_pickup_ball()
 		if tackle_timer <= 0.0:
 			_play_anim("recover", 0.08)
@@ -589,71 +606,7 @@ func _act(base_name: String) -> String:
 	return ("p2_" + base_name) if human_slot == 2 else base_name
 
 func _process_human(delta: float) -> void:
-	var input_vec := Vector2(
-		Input.get_action_strength(_act("move_right")) - Input.get_action_strength(_act("move_left")),
-		Input.get_action_strength(_act("move_down")) - Input.get_action_strength(_act("move_up"))
-	)
-	var move_dir := Vector3(input_vec.x, 0.0, input_vec.y)
-	if move_dir.length() > 1.0:
-		move_dir = move_dir.normalized()
-
-	var sprinting := Input.is_action_pressed(_act("sprint")) and stamina > 5.0 and move_dir.length() > 0.1
-	# WE3 Knock-on burst (func_80027140.c): pressing sprint while dribbling knocks ball ahead
-	if has_ball() and Input.is_action_just_pressed(_act("sprint")) and stamina > 10.0 and action_lock_timer <= 0.0:
-		var ko_dir := move_dir if move_dir.length() > 0.1 else -global_transform.basis.z
-		ko_dir.y = 0.0
-		_ball.kick(ko_dir.normalized() * 7.0, self, team_side)
-		stamina = maxf(0.0, stamina - 4.0)
-
-	if sprinting:
-		stamina = maxf(0.0, stamina - 18.0 * _stam_drain * delta)
-	else:
-		stamina = minf(100.0, stamina + 12.0 * delta)
-
-	var max_spd := (_sprint_speed * _fat_spd()) if sprinting else ((_dribble_speed * _fat_spd()) if has_ball() else (_walk_speed * _fat_spd()))
-	if action_lock_timer > 0.0:
-		max_spd *= 0.35
-	# WE3 motion model: separate body/move angles, 30 Hz speed accumulation, turn caps, brake-and-turn
-	_step_motion(move_dir, max_spd, sprinting, delta)
-
-	# Ball actions when in possession
-	if has_ball() and action_lock_timer <= 0.0:
-		MatchState.gk_rush[team_side] = false
-		if Input.is_action_just_pressed(_act("pass_short")):
-			var one_two := Input.is_action_pressed(_act("sprint"))
-			_perform_pass(move_dir, false, false)
-			if one_two:
-				_one_two_run_timer = 1.6
-		elif Input.is_action_just_pressed(_act("pass_through")):
-			_perform_pass(move_dir, true, false)
-		elif Input.is_action_just_pressed(_act("pass_loft")):
-			_perform_pass(move_dir, false, true)
-		elif Input.is_action_just_pressed(_act("shoot")):
-			is_charging_shot = true
-			shot_charge = 0.2
-		elif is_charging_shot and Input.is_action_pressed(_act("shoot")):
-			shot_charge = minf(1.0, shot_charge + 1.35 * delta)
-		elif is_charging_shot and Input.is_action_just_released(_act("shoot")):
-			_perform_shoot(move_dir, shot_charge)
-			is_charging_shot = false
-			shot_charge = 0.0
-	else:
-		is_charging_shot = false
-		shot_charge = 0.0
-		MatchState.gk_rush[team_side] = (_ball != null and (_ball.owner_player == null or _ball.owner_player.team_side != team_side) and Input.is_action_pressed(_act("pass_through")))
-		# WE3 One-Touch buffer (SUT_MOT_CHAM_CHON_CHAN_VA_NE_BONG_WE3.md)
-		if Input.is_action_just_pressed(_act("pass_short")):
-			_one_touch_action = "pass_short"
-			_one_touch_timer = 0.35
-		elif Input.is_action_just_pressed(_act("pass_through")):
-			_one_touch_action = "pass_through"
-			_one_touch_timer = 0.35
-		elif Input.is_action_just_pressed(_act("shoot")) and action_lock_timer <= 0.0:
-			if _ball != null and global_position.distance_to(_ball.global_position) < 3.2 and _ball.owner_player == null:
-				_one_touch_action = "shoot"
-				_one_touch_timer = 0.35
-			else:
-				_perform_slide_tackle(move_dir)
+	fifa.process(delta)
 
 func _process_ai(delta: float) -> void:
 	if _ball == null:
@@ -781,7 +734,9 @@ func _process_ai(delta: float) -> void:
 	var tactic_shift := (-3.072 if tactic_lvl == 0 else (6.144 if tactic_lvl == 2 else 3.072)) * attack_dir
 	var target_pos := home_anchor
 
-	if _ball.owner_player == null and _is_closest_presser():
+	if _ball.owner_player == null and fifa.receive_timer > 0.0:
+		target_pos = fifa._intercept_point()
+	elif _ball.owner_player == null and _is_closest_presser():
 		target_pos = _ball.predict_landing_point(20)
 	elif team_in_attack:
 		var offside_lim := _get_offside_line_x(attack_dir)
@@ -806,7 +761,7 @@ func _process_ai(delta: float) -> void:
 				if _ball.owner_player != null and signf(target_pos.z) == signf(_ball.owner_player.global_position.z) and absf(target_pos.z) > 4.0:
 					target_pos.z = -target_pos.z
 	else:
-		if _is_closest_presser():
+		if _is_closest_presser() and not MatchRules.is_holding(_ball.owner_player as Player):
 			if _ball.owner_player != null:
 				var carrier := _ball.owner_player as Player
 				var dist_to_carrier := global_position.distance_to(carrier.global_position)
@@ -820,6 +775,8 @@ func _process_ai(delta: float) -> void:
 					target_pos = _ball.global_position
 			else:
 				target_pos = _ball.predict_landing_point(20)
+		elif FifaControls.second_press[team_side] and _ball.owner_player != null and _is_second_presser():
+			target_pos = _ball.global_position
 		else:
 			# Defensive shape by role (+ offside trap step-up for DF)
 			var shift_ratio := 0.28 if role == Role.DF else 0.42
@@ -859,7 +816,8 @@ func _process_ai(delta: float) -> void:
 	var diff_mult: float = [0.82, 0.95, 1.06][clampi(GameData.ai_difficulty, 0, 2)]
 	if to_target.length() > 0.6:
 		var dir := to_target.normalized()
-		var spd: float = ((_sprint_speed * _fat_spd()) * 0.90 if _is_closest_presser() else (_walk_speed * _fat_spd()) * 0.92) * diff_mult
+		var hurry := _is_closest_presser() or fifa.receive_timer > 0.0 or (FifaControls.second_press[team_side] and _is_second_presser())
+		var spd: float = ((_sprint_speed * _fat_spd()) * 0.90 if hurry else (_walk_speed * _fat_spd()) * 0.92) * diff_mult
 		_step_motion(dir, spd, spd > (_walk_speed * _fat_spd()) * 1.04, delta)
 	else:
 		_step_motion(Vector3.ZERO, 0.0, false, delta)
@@ -1075,6 +1033,17 @@ func _is_closest_presser() -> bool:
 			if p.global_position.distance_squared_to(target_pos) < my_dist:
 				return false
 	return true
+
+func _is_second_presser() -> bool:
+	if _is_closest_presser():
+		return false
+	var my_dist := global_position.distance_squared_to(_ball.global_position)
+	var closer := 0
+	for p in _all_players:
+		if p != self and p.team_side == team_side and p.role != Role.GK and not p.is_sent_off and not p.is_controlled:
+			if p.global_position.distance_squared_to(_ball.global_position) < my_dist:
+				closer += 1
+	return closer == 1
 
 func _find_nearest_opponent(from_pos: Vector3) -> Player:
 	# WE3 func_800494C0.c: track closest_1 and closest_2 backup if closest_1 is busy/tackling
@@ -1335,6 +1304,10 @@ func _perform_aerial_contest() -> void:
 		# Attacking aerial strike on goal
 		MatchState.shot_attempts[team_side] += 1
 		var target_z := randf_range(-2.6, 2.6) * clampf(1.2 - 0.06 * head_stat, 0.5, 1.2)
+		if is_human and is_controlled:
+			var stick := fifa._stick()
+			if absf(stick.z) > 0.25:
+				target_z = stick.z * 2.8
 		var dir := (Vector3(attack_x, 0.0, target_z) - global_position)
 		dir.y = 0.0
 		dir = dir.normalized()
@@ -1434,7 +1407,7 @@ func _try_pickup_ball() -> void:
 
 	var incoming_speed := _ball.vel.length()
 	# Goalkeeper touching a fast shot: authentic hold/spill decision (func_80094DC4)
-	if role == Role.GK and _ball.owner_player == null and incoming_speed > 5.76 and _ball.last_touch_team != team_side and _gk_dive_t < 0.0:
+	if role == Role.GK and MatchRules.in_own_area(self) and _ball.owner_player == null and incoming_speed > 5.76 and _ball.last_touch_team != team_side and _gk_dive_t < 0.0:
 		_gk_touch_ball()
 		return
 	if role == Role.GK and _ball.owner_player == null:
@@ -1446,13 +1419,20 @@ func _try_pickup_ball() -> void:
 			action_lock_timer = 0.25
 
 	if _ball.owner_player == null:
-		if _ball.offside_target == self:
-			var def_team := _ball.offside_defending_team
-			_ball.offside_target = null
-			_ball.out_of_bounds_detected.emit("offside", global_position, def_team)
+		if MatchRules.current != null and MatchRules.current.blocks_touch(self):
 			return
 		# Authentic WE3 aerial header / volley contest (func_80035A5C / func_8003A174)
 		if role != Role.GK and _ball.global_position.y >= 0.95:
+			# Un pase por alto dirigido a mi se baja con el pecho, salvo que pida rematar o este en el area
+			var near_goal := absf(PitchBuilder.HALF_LEN * (1.0 if team_side == 0 else -1.0) - global_position.x) < 20.0 and absf(global_position.z) < 18.0
+			if fifa.receive_timer > 0.0 and not near_goal and _one_touch_action != "shoot" and fifa.charge_kind != "shoot":
+				_ball.set_owner_player(self, team_side)
+				MatchState.last_touch_team = team_side
+				MatchState.last_touch_player_name = player_name
+				_play_anim("trap", 0.05)
+				action_lock_timer = 0.18
+				fifa.on_ball_received()
+				return
 			_perform_aerial_contest()
 			return
 		# Authentic WE3 high-speed ball deflection / heavy touch (func_8004DEFC)
@@ -1479,21 +1459,14 @@ func _try_pickup_ball() -> void:
 		_ball.set_owner_player(self, team_side)
 		MatchState.last_touch_team = team_side
 		MatchState.last_touch_player_name = player_name
-		# Execute buffered One-Touch action immediately on arrival!
-		if _one_touch_timer > 0.0 and _one_touch_action != "":
-			var act := _one_touch_action
-			_one_touch_action = ""
-			_one_touch_timer = 0.0
-			var fwd := -global_transform.basis.z
-			if act == "pass_short":
-				_perform_pass(fwd, false, false)
-			elif act == "pass_through":
-				_perform_pass(fwd, true, false)
-			elif act == "shoot":
-				_perform_shoot(fwd, 0.72)
+		# Primer toque: ejecuta lo pedido antes de recibir
+		fifa.on_ball_received()
 	elif _ball.owner_player != self and (_ball.owner_player as Player).team_side != team_side:
 		# Steal / tackle challenge (with WE3 foul + yellow/red card check)
 		var carrier := _ball.owner_player as Player
+		# Ni con el balon en manos del portero ni antes de que se ejecute un saque
+		if MatchRules.is_dead_ball() or MatchRules.is_holding(carrier):
+			return
 		# Stand-up challenges are discrete attempts (WE3 AI tackles on a cooldown), not a per-frame roll
 		if tackle_timer <= 0.0:
 			if _tackle_cd > 0.0:
@@ -1502,10 +1475,17 @@ func _try_pickup_ball() -> void:
 		# func_80040DD4: the slide's contact check only becomes active from animation frame 5; mode 1/2 contact
 		# takes the ball cleanly (possession), mode 0 contact just knocks it away (poke).
 		var sliding := tackle_timer > 0.0
+		if not sliding and carrier.fifa.evade_timer > 0.0:
+			return
 		if sliding and tackle_timer > 0.36 - 5.0 * LOGIC_DT:
 			return
 		var foul_severity := _eval_we3_foul_severity(carrier) if sliding else 0
 		var win_chance := 1.0 if sliding else 0.34
+		if not sliding:
+			if is_human and is_controlled:
+				win_chance = 0.55 if fifa.jockeying else 0.2   # el jugador debe entrar con el boton
+			if carrier.fifa.shielding:
+				win_chance *= 0.4
 		win_chance *= clampf((0.7 + 0.06 * float(stats["defense"])) / (0.7 + 0.06 * float(carrier.stats["technique"])), 0.6, 1.5)
 		if foul_severity == 0 and randf() < win_chance:
 			carrier.action_lock_timer = 0.45
@@ -1527,14 +1507,12 @@ func _try_pickup_ball() -> void:
 			tackle_timer = 0.0
 			action_lock_timer = 0.65
 			_play_anim("foul_react", 0.05)
-			_apply_foul_card(foul_severity)
-			# Check if foul occurred inside defending team's 18-yard box -> Penalty Kick!
-			var def_goal_x := -PitchBuilder.HALF_LEN if team_side == 0 else PitchBuilder.HALF_LEN
-			if absf(carrier.global_position.x - def_goal_x) < 16.5 and absf(carrier.global_position.z) < 20.16:
-				var pen_x := def_goal_x + (11.0 if team_side == 0 else -11.0)
-				_ball.out_of_bounds_detected.emit("penalty", Vector3(pen_x, 0.0, 0.0), carrier.team_side)
-			else:
-				_ball.out_of_bounds_detected.emit("foul", carrier.global_position, carrier.team_side)
+			_call_foul(carrier, foul_severity)
+
+## Tarjeta + ventaja, tiro libre o penal
+func _call_foul(carrier: Player, severity: int) -> void:
+	if MatchRules.current != null:
+		MatchRules.current.foul(self, carrier, severity)
 
 ## Authentic WE3 foul & card evaluator (func_80052720 + jtbl_80011DA4).
 ## Returns: 0 = clean, 1 = foul only, 2 = yellow card, 3 = straight red card.

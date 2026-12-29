@@ -225,7 +225,7 @@ func _refresh_sub_controls(allow: bool) -> void:
 	if _sub_box == null:
 		return
 	var side := 1 if (GameData.human_side == 1 and not GameData.is_two_player) else 0
-	var can_sub: bool = allow and not GameData.is_ai_vs_ai and MatchState.subs_used[side] < 3 and not _players_ref.is_empty()
+	var can_sub: bool = allow and not GameData.is_ai_vs_ai and MatchState.subs_used[side] < 5 and not _players_ref.is_empty()
 	_sub_box.visible = can_sub
 	if not can_sub:
 		return
@@ -245,7 +245,7 @@ func _refresh_sub_controls(allow: bool) -> void:
 			continue
 		var rec: Dictionary = roster[idx]
 		_sub_in_opt.add_item("Entra: %d %s (%s)" % [int(rec.get("shirt_number", idx + 1)), str(rec.get("name", "")), str(rec.get("pos_group", ""))], idx)
-	_btn_sub.text = "CAMBIAR (%d/3)" % MatchState.subs_used[side]
+	_btn_sub.text = "CAMBIAR (%d/5)" % MatchState.subs_used[side]
 
 ## Comparacion de estadisticas con barras, como en FIFA.
 func _build_stats() -> void:
@@ -629,7 +629,7 @@ func _build_overlay() -> void:
 		opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		opt.clip_text = true
 		_sub_box.add_child(opt)
-	_btn_sub = UI.button("CAMBIAR (0/3)", 14)
+	_btn_sub = UI.button("CAMBIAR (0/5)", 14)
 	_btn_sub.pressed.connect(func():
 		if _sub_out_opt.item_count > 0 and _sub_in_opt.item_count > 0:
 			substitution_requested.emit(_sub_out_opt.get_selected_id(), _sub_in_opt.get_selected_id())
