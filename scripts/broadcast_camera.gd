@@ -7,6 +7,23 @@ enum Mode { WIDE, DYNAMIC, OVERHEAD }
 var target_ball: Node3D = null
 var mode: Mode = Mode.WIDE
 var _look_target: Vector3 = Vector3.ZERO
+## Camara muy cercana a Messi (tecla F9 para activar y desactivar).
+var closeup := false
+var _closeup_player: Player = null
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	var key := event as InputEventKey
+	if key != null and key.pressed and not key.echo and key.keycode == KEY_F9:
+		closeup = not closeup
+
+func _find_messi() -> Player:
+	if _closeup_player != null and is_instance_valid(_closeup_player):
+		return _closeup_player
+	for n in get_tree().root.find_children("*", "Node3D", true, false):
+		if n is Player and (n as Player)._is_messi():
+			_closeup_player = n as Player
+			return _closeup_player
+	return null
 
 func _ready() -> void:
 	fov = 42.0
@@ -20,6 +37,16 @@ func _process(delta: float) -> void:
 
 	if Input.is_action_just_pressed("camera_toggle"):
 		mode = ((mode + 1) % 3) as Mode
+
+	if closeup:
+		var messi := _find_messi()
+		if messi != null:
+			var centro := messi.global_position + Vector3(0.0, 1.0, 0.0)
+			fov = 36.0
+			global_position = global_position.lerp(centro + Vector3(0.0, 0.5, 4.2), clampf(delta * 14.0, 0.0, 1.0))
+			_look_target = _look_target.lerp(centro, clampf(delta * 18.0, 0.0, 1.0))
+			look_at(_look_target, Vector3.UP)
+			return
 
 	if target_ball == null or not is_instance_valid(target_ball):
 		return
